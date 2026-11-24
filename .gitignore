@@ -52,3 +52,6 @@ claude
 .claude
 /.kilo
 .gitignore
+gitignore
+/.gitignore
+./gitignore
