@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   LAvatar,
   LBadge,
@@ -11,28 +11,99 @@ import {
 import { useGroup } from "../context/groupContext.jsx";
 import { useUser } from "../context/userContext.jsx";
 import { useAssessment } from "../context/assesmentContext.jsx";
+import api from "../api/axios.js";
+
+const STATUS_LABELS = {
+  todo: "To do",
+  "in-progress": "In progress",
+  "in-review": "In review",
+  done: "Complete",
+};
+
+const statusTone = {
+  todo: "slate",
+  "in-progress": "violet",
+  "in-review": "amber",
+  done: "green",
+};
+
+const initialsOf = (name) =>
+  name
+    ? name
+        .split(" ")
+        .map((p) => p[0])
+        .join("")
+        .slice(0, 2)
+        .toUpperCase()
+    : "?";
+
+const formatDate = (value) => {
+  if (!value) return "";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? ""
+    : date.toLocaleDateString("en-GB", {
+        day: "numeric",
+        month: "short",
+      });
+};
 
 export default function CommandCenter({ groupId, setActive, openModal }) {
   const { groups, fetchGroups } = useGroup();
   const { user, students } = useUser();
   const { answers, fetchAssessments } = useAssessment?.() ?? {};
 
+  // Locally fetched group — used as a fallback when the context copy is
+  // stale or the group hasn't loaded yet.
+  const [freshGroup, setFreshGroup] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+
   useEffect(() => {
     fetchGroups?.();
     fetchAssessments?.();
   }, [fetchGroups, fetchAssessments]);
 
-  // Prefer the group explicitly passed by the workspace, fall back to
-  // the first group where the current user is leader (or a member).
-  const myGroup = useMemo(() => {
-    const list = Array.isArray(groups) ? groups : [];
-    if (!user?._id) return list[0] ?? null;
+  // When groupId changes, pull a fresh copy so the counts are live
+  useEffect(() => {
+    if (!groupId) {
+      setFreshGroup(null);
+      return;
+    }
+    let cancelled = false;
+    const load = async () => {
+      setLoading(true);
+      setError("");
+      try {
+        const response = await api.get(`/groups/${groupId}`);
+        if (!cancelled) setFreshGroup(response.data);
+      } catch (err) {
+        if (!cancelled) {
+          setError(
+            err.response?.data?.message ||
+              err.message ||
+              "Failed to load group",
+          );
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+    load();
+    return () => {
+      cancelled = true;
+    };
+  }, [groupId]);
 
+  // Resolve the active group: prefer the fresh fetch, fall back to context.
+  const myGroup = useMemo(() => {
+    if (freshGroup?._id) return freshGroup;
+    const list = Array.isArray(groups) ? groups : [];
     if (groupId) {
       const match = list.find((g) => String(g._id) === String(groupId));
       if (match) return match;
     }
-
+    if (!user?._id) return list[0] ?? null;
     return (
       list.find(
         (g) => String(g.leader?._id ?? g.leader) === String(user._id),
@@ -44,30 +115,38 @@ export default function CommandCenter({ groupId, setActive, openModal }) {
       ) ??
       null
     );
-  }, [groups, groupId, user?._id]);
+  }, [freshGroup, groups, groupId, user?._id]);
 
-  // Subtasks are embedded on the group. Use them directly — no tasks fetch.
+  const isLeader =
+    myGroup?.myRole === "leader" ||
+    String(myGroup?.leader?._id ?? myGroup?.leader) === String(user?._id);
+
+  // Subtasks — embedded on the group document
   const subtasks = useMemo(
     () => (Array.isArray(myGroup?.subtasks) ? myGroup.subtasks : []),
     [myGroup],
   );
 
-  // Backend already computes these; recompute locally only as a fallback.
+  // Buckets by status
   const stats = useMemo(() => {
     const total = subtasks.length;
     const done = subtasks.filter((s) => s.status === "done").length;
+    const inReview = subtasks.filter((s) => s.status === "in-review").length;
     const inProgress = subtasks.filter(
       (s) => s.status === "in-progress",
     ).length;
+    const todo = subtasks.filter((s) => s.status === "todo").length;
     return {
       total,
       done,
+      inReview,
       inProgress,
-      todo: total - done - inProgress,
+      todo,
       progress: total ? Math.round((done / total) * 100) : 0,
     };
   }, [subtasks]);
 
+  // Members of this group
   const members = useMemo(() => {
     const ids = myGroup?.groupMembers ?? [];
     return ids
@@ -81,32 +160,36 @@ export default function CommandCenter({ groupId, setActive, openModal }) {
       .filter(Boolean);
   }, [myGroup, students]);
 
-  const initialsOf = (name) =>
-    name
-      ? name
-          .split(" ")
-          .map((p) => p[0])
-          .join("")
-          .slice(0, 2)
-          .toUpperCase()
-      : "?";
-
+  // Per-member contribution
   const memberSubtaskStats = (memberId) => {
     const assigned = subtasks.filter(
       (s) => String(s.assignee?._id ?? s.assignee) === String(memberId),
     );
     const done = assigned.filter((s) => s.status === "done").length;
+    const inReview = assigned.filter((s) => s.status === "in-review").length;
     return {
       total: assigned.length,
       done,
+      inReview,
       contribution: assigned.length
         ? Math.round((done / assigned.length) * 100)
         : 0,
     };
   };
 
-  // Reviews for members of this group
-  const pendingReviews = useMemo(() => {
+  // Subtasks awaiting leader review
+  const reviewQueue = useMemo(
+    () =>
+      subtasks
+        .filter((s) => s.status === "in-review")
+        .sort(
+          (a, b) => new Date(a.updatedAt ?? 0) - new Date(b.updatedAt ?? 0),
+        ),
+    [subtasks],
+  );
+
+  // Assessment answers awaiting the lecturer (separate concept)
+  const pendingAssessments = useMemo(() => {
     const memberIds = members.map((m) => String(m._id));
     return (answers || []).filter(
       (a) =>
@@ -116,14 +199,7 @@ export default function CommandCenter({ groupId, setActive, openModal }) {
     );
   }, [answers, members]);
 
-  const groupAnswersCount = useMemo(() => {
-    const memberIds = members.map((m) => String(m._id));
-    return (answers || []).filter((a) =>
-      memberIds.includes(String(a.user?._id ?? a.user)),
-    ).length;
-  }, [answers, members]);
-
-  // Nearest upcoming subtask deadline
+  // Nearest upcoming deadline across subtasks
   const nextDeadline = useMemo(() => {
     return subtasks
       .map((s) => s.dueDate)
@@ -152,14 +228,12 @@ export default function CommandCenter({ groupId, setActive, openModal }) {
   const milestones = [
     ["To do", stats.todo],
     ["In progress", stats.inProgress],
+    ["In review", stats.inReview],
     ["Done", stats.done],
   ];
   const milestoneTotal = Math.max(1, stats.total);
 
-  // Role gate — only the group leader sees the leader-only buttons
-  const isLeader =
-    myGroup?.myRole === "leader" ||
-    String(myGroup?.leader?._id ?? myGroup?.leader) === String(user?._id);
+  const myMemberStats = memberSubtaskStats(user?._id);
 
   return (
     <>
@@ -170,7 +244,7 @@ export default function CommandCenter({ groupId, setActive, openModal }) {
         title="Project command center"
         description={
           isLeader
-            ? "Coordinate your team, resolve blockers, and prepare the final submission."
+            ? "Coordinate your team, approve completed work, and prepare the final submission."
             : "Track your group's progress and the work assigned to you."
         }
       >
@@ -186,6 +260,8 @@ export default function CommandCenter({ groupId, setActive, openModal }) {
         )}
       </PageTitle>
 
+      {error && <p className="form-error">{error}</p>}
+
       <div className="l-stats">
         <Stat
           icon="chart"
@@ -195,16 +271,20 @@ export default function CommandCenter({ groupId, setActive, openModal }) {
         />
         <Stat
           icon="tasks"
-          label="Tasks completed"
+          label="Completed"
           value={`${stats.done} / ${stats.total}`}
-          meta={`${stats.inProgress} in progress`}
+          meta={`${stats.inProgress} in progress · ${stats.todo} to do`}
           tone="blue"
         />
         <Stat
           icon="eye"
           label="Awaiting review"
-          value={pendingReviews.length}
-          meta={`${groupAnswersCount} submitted total`}
+          value={stats.inReview}
+          meta={
+            stats.inReview > 0
+              ? `${stats.inReview} submission${stats.inReview === 1 ? "" : "s"} need${stats.inReview === 1 ? "s" : ""} approval`
+              : "Nothing pending"
+          }
           tone="amber"
         />
         <Stat
@@ -234,10 +314,12 @@ export default function CommandCenter({ groupId, setActive, openModal }) {
             )}
             {members.slice(0, 5).map((member) => {
               const stat = memberSubtaskStats(member._id);
-              const status =
-                stat.total === 0 || stat.contribution >= 30
-                  ? "On track"
-                  : "Needs support";
+              const label =
+                stat.total === 0
+                  ? "No tasks"
+                  : stat.contribution >= 60
+                    ? "On track"
+                    : "Needs support";
               return (
                 <button
                   key={member._id}
@@ -247,16 +329,19 @@ export default function CommandCenter({ groupId, setActive, openModal }) {
                   <span>
                     <b>{member.name ?? "Unnamed"}</b>
                     <small>
-                      {member.role ?? "member"} · {stat.total} task
-                      {stat.total === 1 ? "" : "s"}
+                      {stat.total === 0
+                        ? "No assigned tasks"
+                        : `${stat.done}/${stat.total} done${
+                            stat.inReview ? ` · ${stat.inReview} in review` : ""
+                          }`}
                     </small>
                   </span>
                   <div>
                     <LProgress value={stat.contribution} />
                     <small>{stat.contribution}%</small>
                   </div>
-                  <LBadge tone={status === "Needs support" ? "rose" : "green"}>
-                    {status}
+                  <LBadge tone={label === "Needs support" ? "rose" : "green"}>
+                    {label}
                   </LBadge>
                 </button>
               );
@@ -268,44 +353,46 @@ export default function CommandCenter({ groupId, setActive, openModal }) {
           <div className="l-card-head">
             <div>
               <h2>Review queue</h2>
-              <p>Work awaiting your decision</p>
+              <p>Submitted work awaiting your approval</p>
             </div>
             <button onClick={() => setActive("Review queue")}>
               View all <LIcon name="arrow" size={14} />
             </button>
           </div>
           <div className="l-review-preview">
-            {pendingReviews.length === 0 && (
+            {reviewQueue.length === 0 && (
               <p className="l-empty-copy">Nothing pending review.</p>
             )}
-            {pendingReviews.slice(0, 4).map((review) => {
-              const submitter = (students || []).find(
-                (s) =>
-                  String(s._id) === String(review.user?._id ?? review.user),
+            {reviewQueue.slice(0, 4).map((s) => {
+              const assignee = (students || []).find(
+                (x) => String(x._id) === String(s.assignee?._id ?? s.assignee),
               );
               return (
-                <button
-                  key={review._id}
-                  onClick={() => openModal("review", review)}
-                >
+                <button key={s._id} onClick={() => openModal("review", s)}>
                   <span>
                     <LIcon name="file" />
                   </span>
                   <div>
-                    <b>
-                      {review.assessment?.title ?? review.title ?? "Submission"}
-                    </b>
+                    <b>{s.title ?? "Untitled task"}</b>
                     <small>
-                      {submitter?.name ?? "Unknown"} ·{" "}
-                      {review.submittedAt
-                        ? new Date(review.submittedAt).toLocaleDateString()
-                        : "—"}
+                      {assignee?.name ?? "Unassigned"} ·{" "}
+                      {formatDate(s.updatedAt) || "—"}
                     </small>
                   </div>
                   <LIcon name="arrow" size={15} />
                 </button>
               );
             })}
+            {reviewQueue.length > 0 && pendingAssessments.length > 0 && (
+              <p
+                className="l-empty-copy"
+                style={{ paddingTop: 8, paddingBottom: 0 }}
+              >
+                {pendingAssessments.length} assessment submission
+                {pendingAssessments.length === 1 ? "" : "s"} also awaiting the
+                lecturer
+              </p>
+            )}
           </div>
         </section>
       </div>
@@ -348,12 +435,19 @@ export default function CommandCenter({ groupId, setActive, openModal }) {
             <div>
               <h2>Ready for final review?</h2>
               <p>
-                {stats.done} of {stats.total} subtasks complete ·{" "}
-                {pendingReviews.length} submissions pending review
+                {stats.done} of {stats.total} subtasks complete
+                {stats.inReview > 0
+                  ? ` · ${stats.inReview} still need approval`
+                  : ""}
               </p>
             </div>
-            <LButton onClick={() => openModal("submit")}>
-              Prepare submission
+            <LButton
+              onClick={() => openModal("submit")}
+              disabled={stats.inReview > 0 || stats.total === 0}
+            >
+              {stats.inReview > 0
+                ? "Approve pending first"
+                : "Prepare submission"}
             </LButton>
           </section>
         ) : (
@@ -364,8 +458,11 @@ export default function CommandCenter({ groupId, setActive, openModal }) {
             <div>
               <h2>Your contribution</h2>
               <p>
-                {memberSubtaskStats(user?._id).done} of{" "}
-                {memberSubtaskStats(user?._id).total} assigned subtasks complete
+                {myMemberStats.done} of {myMemberStats.total} assigned subtasks
+                complete
+                {myMemberStats.inReview > 0
+                  ? ` · ${myMemberStats.inReview} in review`
+                  : ""}
               </p>
             </div>
             <LButton

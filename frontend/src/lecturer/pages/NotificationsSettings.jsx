@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useEffect, useState } from "react";
 import {
   Badge,
   Button,
@@ -6,116 +6,144 @@ import {
   SettingsHead,
 } from "../../components/LecturerUI.jsx";
 import { useNotification } from "../../context/notificationContext.jsx";
-import { useUser } from "../../context/userContext.jsx";
 
-const EVENTS = [
-  { key: "new_submission", label: "New final submission", recommended: true },
-  {
-    key: "contribution_imbalance",
-    label: "Contribution imbalance detected",
-    recommended: true,
-  },
-  { key: "deadline_missed", label: "Deadline missed", recommended: true },
-  { key: "leader_message", label: "Group leader message", recommended: false },
-  {
-    key: "weekly_digest",
-    label: "Weekly portfolio digest",
-    recommended: false,
-  },
-];
-
-const storageKey = (userId) => `notification-prefs:${userId ?? "anon"}`;
-
-const defaultPrefs = () => ({
-  inApp: {
-    new_submission: true,
-    contribution_imbalance: true,
-    deadline_missed: true,
-    leader_message: true,
-    weekly_digest: true,
-  },
-  email: {
-    new_submission: true,
-    contribution_imbalance: true,
-    deadline_missed: true,
-    leader_message: false,
-    weekly_digest: true,
-  },
-});
-
-const readPrefs = (userId) => {
-  try {
-    const raw = localStorage.getItem(storageKey(userId));
-    if (!raw) return defaultPrefs();
-    const parsed = JSON.parse(raw);
-    return {
-      inApp: { ...defaultPrefs().inApp, ...(parsed.inApp ?? {}) },
-      email: { ...defaultPrefs().email, ...(parsed.email ?? {}) },
-    };
-  } catch {
-    return defaultPrefs();
-  }
+// Only events the backend actually emits as Notification.type values.
+// The label is what the lecturer sees; the value is what the backend
+// stores on `notification.type`.
+const EVENT_LABELS = {
+  task: "New task assignments",
+  submission: "Final submissions awaiting grading",
+  deadline: "Deadline reminders",
+  group: "Group changes and announcements",
+  comment: "Member comments",
+  invite: "Invitations and co-lecturer requests",
+  general: "General system updates",
 };
 
-const writePrefs = (userId, prefs) => {
-  localStorage.setItem(storageKey(userId), JSON.stringify(prefs));
-};
+// Which events are "recommended" to keep enabled — purely a UI hint.
+const RECOMMENDED = new Set(["submission", "deadline", "group"]);
 
 export default function NotificationsSettings({ notify }) {
   const {
-    unreadCount,
-    fetchUnreadCount,
-    markAllRead,
     notifications,
+    unreadCount,
+    loading,
     fetchNotifications,
-    deleteNotification,
+    fetchUnreadCount,
     markRead,
+    markAllRead,
+    deleteNotification,
   } = useNotification();
 
-  const { user } = useUser();
+  const [filter, setFilter] = useState("All");
+  const [search, setSearch] = useState("");
+  const [busyId, setBusyId] = useState(null);
+  const [acting, setActing] = useState(false);
+  const [error, setError] = useState("");
 
-  const [prefs, setPrefs] = useState(defaultPrefs());
-  const [saving, setSaving] = useState(false);
-
+  // Load on mount
   useEffect(() => {
-    setPrefs(readPrefs(user?._id));
-    fetchUnreadCount();
-    fetchNotifications({ limit: 10 });
-  }, [user?._id, fetchUnreadCount, fetchNotifications]);
+    fetchNotifications?.();
+    fetchUnreadCount?.();
+  }, [fetchNotifications, fetchUnreadCount]);
 
-  const toggle = (channel, key) => {
-    setPrefs((prev) => ({
-      ...prev,
-      [channel]: {
-        ...prev[channel],
-        [key]: !prev[channel][key],
-      },
-    }));
-  };
-
-  const handleSave = () => {
-    setSaving(true);
-    writePrefs(user?._id, prefs);
-    setSaving(false);
-    notify?.("Notification preferences saved");
-  };
+  const refresh = () =>
+    Promise.all([fetchNotifications?.(), fetchUnreadCount?.()]);
 
   const handleMarkAll = async () => {
+    if (acting || unreadCount === 0) return;
+    setActing(true);
+    setError("");
     try {
-      await markAllRead();
+      await markAllRead?.();
+      await refresh();
       notify?.("All notifications marked as read");
-    } catch {
-      notify?.("Failed to mark notifications as read");
+    } catch (err) {
+      setError(
+        err?.response?.data?.message ||
+          "Failed to mark all notifications as read",
+      );
+    } finally {
+      setActing(false);
     }
   };
+
+  const handleMarkOne = async (notice) => {
+    if (!notice?._id || notice.read || busyId) return;
+    setBusyId(notice._id);
+    setError("");
+    try {
+      await markRead?.(notice._id);
+      await refresh();
+    } catch (err) {
+      setError(
+        err?.response?.data?.message || "Failed to mark notification as read",
+      );
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDelete = async (notice) => {
+    if (!notice?._id || busyId) return;
+    setBusyId(notice._id);
+    setError("");
+    try {
+      await deleteNotification?.(notice._id);
+      await refresh();
+      notify?.("Notification deleted");
+    } catch (err) {
+      setError(err?.response?.data?.message || "Failed to delete notification");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const list = Array.isArray(notifications) ? notifications : [];
+
+  const shown = list.filter((n) => {
+    if (filter === "Unread" && n.read) return false;
+    if (filter === "Read" && !n.read) return false;
+    if (filter !== "All" && filter !== "Unread" && filter !== "Read") {
+      if (n.type !== filter) return false;
+    }
+    if (search.trim()) {
+      const q = search.trim().toLowerCase();
+      const haystack = `${n.title ?? ""} ${n.message ?? ""}`.toLowerCase();
+      if (!haystack.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const timeAgo = (value) => {
+    if (!value) return "";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "";
+    const minutes = Math.max(
+      0,
+      Math.round((Date.now() - date.getTime()) / 60000),
+    );
+    if (minutes < 1) return "just now";
+    if (minutes < 60) return `${minutes} min ago`;
+    const hours = Math.round(minutes / 60);
+    if (hours < 24) return `${hours} h ago`;
+    const days = Math.round(hours / 24);
+    if (days < 7) return `${days} d ago`;
+    return date.toLocaleDateString();
+  };
+
+  const filters = ["All", "Unread", "Read", ...Object.keys(EVENT_LABELS)];
 
   return (
     <>
       <SettingsHead
-        title="Notification preferences"
-        text="Choose the events that need your attention."
+        title="Notifications"
+        text="Manage your notification inbox and see which events reach you."
       />
 
+      {error && <p className="t-error">{error}</p>}
+
+      {/* ── Summary strip ────────────────────────────────────────── */}
       <div className="t-notification-summary">
         <span>
           <Icon name="bell" />
@@ -123,76 +151,276 @@ export default function NotificationsSettings({ notify }) {
           {unreadCount === 1 ? "" : "s"}
         </span>
         {unreadCount > 0 && (
-          <Button kind="secondary" onClick={handleMarkAll}>
-            <Icon name="check" /> Mark all read
+          <Button kind="secondary" onClick={handleMarkAll} disabled={acting}>
+            <Icon name="check" />
+            {acting ? "Marking…" : "Mark all read"}
           </Button>
         )}
       </div>
 
-      <h4 className="t-section-label">Event preferences</h4>
+      {/* ── Event types the backend emits ────────────────────────── */}
+      <h4 className="t-section-label">Event types</h4>
+      <p
+        style={{
+          fontSize: 13,
+          color: "#6d7886",
+          marginTop: 0,
+          marginBottom: 12,
+        }}
+      >
+        These are the notification categories the system currently generates.
+        Each one lands in your inbox automatically when the triggering event
+        happens.
+      </p>
 
-      {EVENTS.map((event) => (
-        <div className="t-setting-row" key={event.key}>
-          <span>
-            <b>{event.label}</b>
-            <small>
-              {event.recommended
-                ? "Recommended for timely assessment."
-                : "General portfolio update."}
-            </small>
-          </span>
-          <label className="t-channel">
-            <input
-              type="checkbox"
-              checked={prefs.inApp[event.key]}
-              onChange={() => toggle("inApp", event.key)}
-            />
-            In-app
-          </label>
-          <label className="t-channel">
-            <input
-              type="checkbox"
-              checked={prefs.email[event.key]}
-              onChange={() => toggle("email", event.key)}
-            />
-            Email
-          </label>
+      {Object.entries(EVENT_LABELS).map(([type, label]) => {
+        const count = list.filter((n) => n.type === type).length;
+        const isRecommended = RECOMMENDED.has(type);
+        return (
+          <div className="t-setting-row" key={type}>
+            <span>
+              <b>{label}</b>
+              <small>
+                {isRecommended
+                  ? "Recommended — critical for timely assessment."
+                  : "General portfolio update."}
+              </small>
+            </span>
+            <Badge tone={count > 0 ? "blue" : "slate"}>{count} received</Badge>
+            <Button
+              kind="secondary"
+              onClick={() => setFilter(type)}
+              disabled={count === 0}
+            >
+              View
+            </Button>
+          </div>
+        );
+      })}
+
+      {/* ── Inbox ────────────────────────────────────────────────── */}
+      <h4 className="t-section-label" style={{ marginTop: 24 }}>
+        Inbox
+      </h4>
+
+      {/* Filter tabs + search */}
+      <div
+        style={{
+          display: "flex",
+          flexWrap: "wrap",
+          gap: 8,
+          marginBottom: 12,
+          alignItems: "center",
+        }}
+      >
+        <div className="t-submission-tabs" style={{ marginBottom: 0 }}>
+          {filters.map((label) => (
+            <button
+              key={label}
+              className={filter === label ? "active" : ""}
+              onClick={() => setFilter(label)}
+            >
+              {label}
+            </button>
+          ))}
         </div>
-      ))}
 
-      <Button onClick={handleSave} disabled={saving}>
-        {saving ? "Saving..." : "Save preferences"}
-      </Button>
+        <div
+          style={{
+            position: "relative",
+            flex: 1,
+            minWidth: 200,
+          }}
+        >
+          <Icon
+            name="search"
+            size={14}
+            style={{
+              position: "absolute",
+              left: 10,
+              top: "50%",
+              transform: "translateY(-50%)",
+              color: "#8b9199",
+            }}
+          />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search by title or message…"
+            style={{
+              width: "100%",
+              padding: "8px 10px 8px 32px",
+              background: "#f4f6f8",
+              border: "1px solid transparent",
+              borderRadius: 8,
+              outline: "none",
+              fontSize: 13,
+            }}
+          />
+        </div>
 
-      <h4 className="t-section-label">Recent notifications</h4>
+        <Button
+          kind="secondary"
+          onClick={refresh}
+          disabled={loading}
+          style={{ flexShrink: 0 }}
+        >
+          <Icon name="history" /> {loading ? "Refreshing…" : "Refresh"}
+        </Button>
+      </div>
 
-      {notifications.length === 0 ? (
-        <p className="t-member-empty">No notifications yet.</p>
-      ) : (
-        notifications.map((n) => (
+      {/* Notification rows */}
+      {loading && list.length === 0 && (
+        <p className="t-member-empty">Loading notifications…</p>
+      )}
+
+      {!loading && shown.length === 0 && (
+        <p className="t-member-empty">
+          {filter === "All"
+            ? search
+              ? `No notifications matching "${search}".`
+              : "No notifications yet."
+            : `No notifications in "${filter}".`}
+        </p>
+      )}
+
+      {shown.map((n) => {
+        const busy = busyId === n._id;
+        const unread = !n.read;
+        return (
           <div
             key={n._id}
-            className={`t-setting-row ${n.read ? "" : "unread"}`}
+            className={`t-setting-row ${unread ? "unread" : ""}`}
+            style={{
+              alignItems: "flex-start",
+              gap: 10,
+              paddingTop: 12,
+              paddingBottom: 12,
+            }}
           >
-            <span>
-              <b>{n.title || n.type}</b>
-              <small>{n.message}</small>
+            <span style={{ flex: 1, minWidth: 0 }}>
+              <b
+                style={{
+                  display: "block",
+                  fontSize: 14,
+                  marginBottom: 2,
+                }}
+              >
+                {n.title || EVENT_LABELS[n.type] || "Notification"}
+              </b>
+              <small
+                style={{
+                  display: "block",
+                  color: "#6d7886",
+                  fontSize: 13,
+                  lineHeight: 1.5,
+                  marginBottom: 4,
+                }}
+              >
+                {n.message}
+              </small>
+              <small
+                style={{
+                  color: "#9aa6ac",
+                  fontSize: 11,
+                  display: "flex",
+                  gap: 8,
+                  flexWrap: "wrap",
+                }}
+              >
+                <span>{timeAgo(n.createdAt)}</span>
+                {n.type && (
+                  <span
+                    style={{
+                      padding: "1px 6px",
+                      background: "#edf3ff",
+                      borderRadius: 4,
+                      color: "#2357bb",
+                      textTransform: "capitalize",
+                    }}
+                  >
+                    {n.type}
+                  </span>
+                )}
+                {n.link && (
+                  <span style={{ color: "#2c63bf" }}>
+                    <a
+                      href={n.link}
+                      style={{
+                        color: "inherit",
+                        textDecoration: "underline",
+                      }}
+                    >
+                      Open
+                    </a>
+                  </span>
+                )}
+              </small>
             </span>
-            {!n.read && <Badge tone="amber">NEW</Badge>}
-            {!n.read && (
-              <button onClick={() => markRead(n._id)} aria-label="Mark as read">
-                <Icon name="check" />
-              </button>
-            )}
-            <button
-              onClick={() => deleteNotification(n._id)}
-              aria-label="Delete notification"
+
+            {unread && <Badge tone="amber">NEW</Badge>}
+
+            <div
+              style={{
+                display: "flex",
+                gap: 4,
+                alignItems: "center",
+                flexShrink: 0,
+              }}
             >
-              <Icon name="trash" />
-            </button>
+              {unread && (
+                <button
+                  type="button"
+                  onClick={() => handleMarkOne(n)}
+                  disabled={busy}
+                  aria-label="Mark as read"
+                  title="Mark as read"
+                  style={iconBtnStyle}
+                >
+                  <Icon name="check" size={16} />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => handleDelete(n)}
+                disabled={busy}
+                aria-label="Delete notification"
+                title="Delete"
+                style={iconBtnStyle}
+              >
+                <Icon name="trash" size={16} />
+              </button>
+            </div>
           </div>
-        ))
+        );
+      })}
+
+      {list.length > 0 && (
+        <p
+          style={{
+            fontSize: 12,
+            color: "#8b9199",
+            textAlign: "center",
+            marginTop: 16,
+          }}
+        >
+          Showing {shown.length} of {list.length} notification
+          {list.length === 1 ? "" : "s"}
+        </p>
       )}
     </>
   );
 }
+
+const iconBtnStyle = {
+  display: "grid",
+  placeItems: "center",
+  width: 32,
+  height: 32,
+  border: "1px solid #e2e7ed",
+  borderRadius: 8,
+  background: "transparent",
+  cursor: "pointer",
+  color: "#6d7886",
+};

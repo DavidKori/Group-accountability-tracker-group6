@@ -16,11 +16,12 @@ import lecturerRoutes from "./routes/lecturerRoutes.js";
 import adminRoutes from "./routes/adminRoutes.js";
 import moduleRoutes from "./routes/moduleRoutes.js";
 import assessmentRoutes from "./routes/assessmentRoutes.js";
+import subtaskRoutes from "./routes/subtaskRoutes.js";
+import finalSubmissionRoutes from "./routes/finalSubmissionRoutes.js";
 
 dotenv.config();
 import { notFound, errorHandler } from "./middlewares/errorMiddleware.js";
 import { fileURLToPath } from "url";
-
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const app = express();
@@ -49,6 +50,8 @@ app.use("/api/users", userRoutes);
 app.use("/api/projects", projectRoutes);
 app.use("/api/assessments", assessmentRoutes);
 app.use("/api/groups", groupRoutes);
+app.use("/api/subtasks", subtaskRoutes);
+
 app.use("/api/tasks", taskRoutes);
 app.use("/api/modules", moduleRoutes);
 app.use("/api/submissions", submissionRoutes);
@@ -57,6 +60,7 @@ app.use("/api/comments", commentRoutes);
 app.use("/api/reports", reportRoutes);
 app.use("/api/lecturer", lecturerRoutes);
 app.use("/api/admin", adminRoutes);
+app.use("/api/final-submissions", finalSubmissionRoutes);
 
 // 404 + error handler
 app.use(notFound);

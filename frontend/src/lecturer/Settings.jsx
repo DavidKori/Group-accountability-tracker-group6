@@ -91,7 +91,7 @@ export default function SettingsPage({ notify, open }) {
   const tabs = [
     ["Profile", "users"],
     ["Modules", "tasks"],
-    ["Assessments", "check"],
+    ["Assessments", "check", true],
     ["Notifications", "bell"],
     ["Security", "shield"],
   ];
@@ -103,18 +103,30 @@ export default function SettingsPage({ notify, open }) {
         title="Settings"
         description="Manage your profile, academic defaults, alerts, and security."
       >
-        <Button kind="secondary" onClick={() => open("invite")}>
+        <Button
+          kind="secondary"
+          onClick={() => open("invite")}
+          disabled
+          title={"Coming soon"}
+        >
           <Icon name="plus" /> Invite co-lecturer
         </Button>
       </PageTitle>
 
       <div className="t-settings">
         <nav>
-          {tabs.map(([label, icon]) => (
+          {tabs.map(([label, icon, alter]) => (
             <button
               key={label}
               className={tab === label ? "active" : ""}
               onClick={() => setTab(label)}
+              disabled={alter ? alter : false}
+              title={alter ? "Coming Soon" : ""}
+              style={
+                alter
+                  ? { cursor: "not-allowed", backgroundColor: "#ef444413" }
+                  : {}
+              }
             >
               <Icon name={icon} />
               {label}

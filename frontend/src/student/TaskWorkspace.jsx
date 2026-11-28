@@ -25,46 +25,85 @@ const formatStamp = (value) => {
     : "";
 };
 
-// Drafts are not stored by the backend; keep them on this device per task.
-const draftKey = (task) => `contribu:draft:${task._id ?? task.id}`;
+const draftKey = (task) => `contribu:draft:${task._id}`;
 const readDraft = (task) => {
   try {
-    return window.localStorage.getItem(draftKey(task)) ?? task.draft ?? "";
+    return window.localStorage.getItem(draftKey(task)) ?? task.content ?? "";
   } catch {
-    return task.draft ?? "";
+    return task.content ?? "";
   }
 };
 const writeDraft = (task, value) => {
   try {
     window.localStorage.setItem(draftKey(task), value);
   } catch {
-    /* storage unavailable: draft stays in memory only */
+    /* storage unavailable */
+  }
+};
+const clearDraft = (task) => {
+  try {
+    window.localStorage.removeItem(draftKey(task));
+  } catch {
+    /* noop */
   }
 };
 
-export default function TaskWorkspace({ task, updateTask, close, notify }) {
+const toUiStatus = (status) =>
+  ({
+    todo: "Todo",
+    "in-progress": "In progress",
+    "in-review": "In review",
+    done: "Complete",
+    revision: "Revision needed",
+  })[status] ?? "Todo";
+
+const statusTone = (status) =>
+  ({
+    todo: "slate",
+    "in-progress": "violet",
+    "in-review": "amber",
+    done: "teal",
+    revision: "rose",
+  })[status] ?? "slate";
+
+export default function TaskWorkspace({ task, close, notify, onUpdated }) {
   const { user } = useUser();
   const [tab, setTab] = useState("Work area");
   const [draft, setDraft] = useState(() => readDraft(task));
-  const [files, setFiles] = useState(task.evidence || []);
+  const [status, setStatus] = useState(task.status ?? "todo");
+  const [revisionNote, setRevisionNote] = useState(task.revisionNote ?? "");
   const [error, setError] = useState("");
   const [comment, setComment] = useState("");
   const [comments, setComments] = useState([]);
+  const [saving, setSaving] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const editorRef = useRef(null);
-  const assignedBy = task.assignedBy || "your group leader";
-  const acceptedExtensions =
-    ".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.rtf,.csv,.jpg,.jpeg,.png,.gif,.webp,.zip";
 
-  // Comments live on the backend: GET /comments/task/:taskId
+  const isDone = status === "done";
+  const isInReview = status === "in-review";
+  const isRevision = status === "revision";
+  const canEditContent = !isDone && !isInReview;
+
+  const subtaskRef = task._id;
+
+  // ── Sync from task prop changes (e.g. after a redo request) ────
+  useEffect(() => {
+    setStatus(task.status ?? "todo");
+    setRevisionNote(task.revisionNote ?? "");
+    setDraft(readDraft(task));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [task._id, task.status, task.revisionNote]);
+
+  // ── Comments ────────────────────────────────────────────────────
   const loadComments = async () => {
+    if (!subtaskRef) return;
     try {
-      const { data } = await api.get(`/comments/task/${task._id ?? task.id}`);
+      const { data } = await api.get(`/comments/task/${subtaskRef}`);
       const list = Array.isArray(data)
         ? data
         : (data?.comments ?? data?.data ?? []);
       setComments(Array.isArray(list) ? list : []);
-    } catch (err) {
-      //console.error("comments:", err);
+    } catch {
       setComments([]);
     }
   };
@@ -75,97 +114,152 @@ export default function TaskWorkspace({ task, updateTask, close, notify }) {
   }, [task._id]);
 
   const postComment = async () => {
+    if (!comment.trim() || !subtaskRef) return;
     try {
       await api.post("/comments", {
-        task: task._id ?? task.id,
-        text: comment,
+        task: subtaskRef,
+        text: comment.trim(),
       });
       setComment("");
       await loadComments();
       notify("Comment posted");
-    } catch (err) {
-      //console.error("post comment:", err);
+    } catch {
       notify("Failed to post comment");
     }
   };
 
-  // History built from the dates the backend records on the task
+  // ── API helpers ─────────────────────────────────────────────────
+  const patchSubtask = async (payload) => {
+    if (!task._id) {
+      throw new Error("Task has no id.");
+    }
+    const response = await api.put(`/subtasks/${task._id}`, payload);
+    return response.data;
+  };
+
+  const saveDraft = async () => {
+    const value = editorRef.current?.innerHTML ?? draft;
+    if (!canEditContent) {
+      setError("This task is locked while in review or complete.");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    try {
+      const updated = await patchSubtask({
+        content: value,
+        // Keep "revision" until the member explicitly submits — saving
+        // a draft on a revised task shouldn't silently promote it.
+        status:
+          status === "todo"
+            ? "in-progress"
+            : status === "revision"
+              ? "revision"
+              : status,
+      });
+      writeDraft(task, value);
+      setDraft(value);
+      setStatus(updated.status);
+      if (updated.revisionNote !== undefined) {
+        setRevisionNote(updated.revisionNote ?? "");
+      }
+      notify("Draft saved");
+      onUpdated?.(updated);
+    } catch (err) {
+      setError(
+        err.response?.data?.message || err.message || "Failed to save draft",
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const submit = async () => {
+    const value = editorRef.current?.innerHTML ?? draft;
+    if (!value || value.replace(/<[^>]*>/g, "").trim().length === 0) {
+      setError("Add work in the editor before submitting.");
+      return;
+    }
+    if (!canEditContent) {
+      setError("This task is already submitted or complete.");
+      return;
+    }
+    setSubmitting(true);
+    setError("");
+    try {
+      const updated = await patchSubtask({
+        content: value,
+        status: "in-review",
+      });
+      writeDraft(task, value);
+      clearDraft(task);
+      setStatus(updated.status);
+      // The backend clears revisionNote when the leader approves it,
+      // but keep it in view until then so the member knows what was
+      // asked of them.
+      notify(
+        isRevision
+          ? "Revision submitted to your group leader"
+          : "Work submitted to your group leader",
+      );
+      onUpdated?.(updated);
+      close();
+    } catch (err) {
+      setError(
+        err.response?.data?.message || err.message || "Failed to submit",
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const acceptTask = async () => {
+    setError("");
+    try {
+      const updated = await patchSubtask({ status: "in-progress" });
+      setStatus(updated.status);
+      notify("Task accepted. Your work is now being tracked.");
+      onUpdated?.(updated);
+    } catch (err) {
+      setError(
+        err.response?.data?.message || err.message || "Failed to accept task",
+      );
+    }
+  };
+
+  // ── History ─────────────────────────────────────────────────────
   const history = [];
   if (task.createdAt)
     history.push([
       "Task assigned to you",
-      `${task.assignedBy || "Group leader"} · ${formatStamp(task.createdAt)}`,
+      `${task.createdBy?.name ?? "Group leader"} · ${formatStamp(task.createdAt)}`,
     ]);
-  if (task.completedAt) {
-    history.push(["Task completed", formatStamp(task.completedAt)]);
-  } else {
+  if (isRevision && revisionNote)
+    history.push(["Revision requested by lecturer", revisionNote]);
+  if (status === "in-review")
+    history.push(["Submitted for review", formatStamp(task.updatedAt)]);
+  if (status === "done")
     history.push([
-      `Current status: ${task.status}`,
+      "Approved and completed",
+      formatStamp(task.completedAt ?? task.updatedAt),
+    ]);
+  if (status === "in-progress" || status === "todo" || isRevision)
+    history.push([
+      `Current status: ${toUiStatus(status)}`,
       task.updatedAt ? formatStamp(task.updatedAt) : "Now",
     ]);
-  }
 
-  const acceptTask = () => {
-    const changed = {
-      ...task,
-      accepted: true,
-      status: "In progress",
-      progress: 5,
-    };
-    updateTask(changed);
-    notify("Task accepted. Your work is now being tracked.");
-  };
-  const handleFiles = (event) => {
-    const incoming = Array.from(event.target.files || []);
-    if (incoming.length + files.length > 5) {
-      setError("You can attach a maximum of 5 documents per upload.");
-      return;
-    }
-    if (incoming.some((file) => file.size > 20 * 1024 * 1024)) {
-      setError("Each document must be 20 MB or smaller.");
-      return;
-    }
-    setFiles((current) => [...current, ...incoming.map((file) => file.name)]);
-    setError("");
-  };
-  const saveDraft = () => {
-    const value = editorRef.current?.innerHTML || draft;
-    setDraft(value);
-    writeDraft(task, value);
-    updateTask({
-      ...task,
-      draft: value,
-      evidence: files,
-      progress: Math.max(task.progress, 70),
-      status: "In progress",
-    });
-    notify("Draft and evidence saved");
-  };
-  const submit = () => {
-    if (!draft && !editorRef.current?.innerText) {
-      setError("Add work in the editor before submitting.");
-      return;
-    }
-    const value = editorRef.current?.innerHTML || draft;
-    writeDraft(task, value);
-    updateTask({
-      ...task,
-      draft: value,
-      evidence: files,
-      progress: 100,
-      status: "In review",
-    });
-    notify("Work submitted to your group leader");
-    close();
-  };
+  // ── Render ──────────────────────────────────────────────────────
   return (
     <Modal
       title={task.title}
-      subtitle={`${task.project}${task.code ? ` · ${task.code}` : ""} · Due ${task.due}`}
+      subtitle={`${task.groupName ?? "Group"}${
+        task.dueDate ? ` · Due ${formatStamp(task.dueDate)}` : ""
+      }`}
       close={close}
       wide
     >
-      {!task.accepted ? (
+      {status === "todo" ? (
         <div className="assignment-accept">
           <span>
             <Icon name="tasks" size={30} />
@@ -180,13 +274,15 @@ export default function TaskWorkspace({ task, updateTask, close, notify }) {
             <p>{task.description}</p>
             <div>
               <span>
-                Assigned by <strong>{assignedBy}</strong>
+                Assigned by{" "}
+                <strong>{task.createdBy?.name ?? "your group leader"}</strong>
               </span>
               <span>
                 Priority <strong>{task.priority}</strong>
               </span>
             </div>
           </div>
+          {error && <p className="form-error">{error}</p>}
           <div className="accept-actions">
             <Button variant="secondary" onClick={close}>
               Decline with reason
@@ -198,147 +294,165 @@ export default function TaskWorkspace({ task, updateTask, close, notify }) {
         </div>
       ) : (
         <div className="task-workspace">
+          {/* ── Revision banner (only when in revision) ──────────── */}
+          {isRevision && (
+            <div
+              className="info-callout"
+              style={{
+                background: "#fff9e6",
+                borderColor: "#f0e2b6",
+                color: "#5f5024",
+                marginBottom: 12,
+              }}
+            >
+              <Icon name="alert" />
+              <div style={{ flex: 1 }}>
+                <b style={{ display: "block", marginBottom: 4 }}>
+                  Revision requested
+                </b>
+                <p style={{ margin: 0 }}>
+                  {revisionNote ||
+                    "The lecturer asked for changes to this submission."}
+                </p>
+                <p
+                  style={{
+                    margin: "6px 0 0",
+                    fontSize: 12,
+                    color: "#8a6f2c",
+                  }}
+                >
+                  Edit your work below, then click{" "}
+                  <strong>Submit for review</strong> to send it back to your
+                  group leader.
+                </p>
+              </div>
+            </div>
+          )}
+
           <div className="modal-tabs">
-            {["Work area", "Evidence", "Comments", "History"].map((item) => (
+            {["Work area", "Comments", "History"].map((item) => (
               <button
                 key={item}
                 className={tab === item ? "active" : ""}
                 onClick={() => setTab(item)}
               >
                 {item}
-                {item === "Evidence" && ` (${files.length})`}
               </button>
             ))}
           </div>
+
           {tab === "Work area" && (
             <div className="work-area">
               <div className="task-brief-inline">
-                <Badge tone="amber">{task.status}</Badge>
+                <Badge tone={statusTone(status)}>{toUiStatus(status)}</Badge>
                 <p>{task.description}</p>
               </div>
-              <label className="field-label">
-                Write your work directly in this task
-              </label>
-              <div className="editor-shell">
-                <div className="editor-toolbar">
-                  <button
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      document.execCommand("bold");
-                    }}
-                  >
-                    <b>B</b>
-                  </button>
-                  <button
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      document.execCommand("italic");
-                    }}
-                  >
-                    <i>I</i>
-                  </button>
-                  <button
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      document.execCommand("underline");
-                    }}
-                  >
-                    <u>U</u>
-                  </button>
-                  <span />
-                  <button
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      document.execCommand("insertUnorderedList");
-                    }}
-                  >
-                    • List
-                  </button>
-                  <button
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      document.execCommand("insertOrderedList");
-                    }}
-                  >
-                    1. List
-                  </button>
-                </div>
-                <div
-                  ref={editorRef}
-                  className="rich-editor"
-                  contentEditable
-                  suppressContentEditableWarning
-                  dangerouslySetInnerHTML={{ __html: draft }}
-                  data-placeholder="Start writing your response, notes, analysis, or final work here..."
-                />
-              </div>
-              <p className="editor-note">
-                <Icon name="shield" size={14} /> Drafts are private to you until
-                you submit. Autosaved locally.
-              </p>
-              <div className="task-actions">
-                <Button variant="secondary" onClick={saveDraft}>
-                  Save draft
-                </Button>
-                <Button onClick={submit}>
-                  <Icon name="send" /> Submit for review
-                </Button>
-              </div>
-            </div>
-          )}
-          {tab === "Evidence" && (
-            <div>
-              <div className="upload-zone">
-                <Icon name="upload" size={34} />
-                <h3>Upload supporting evidence</h3>
-                <p>
-                  PDF, Office documents, text, images, CSV, or ZIP · Maximum 20
-                  MB each · Up to 5 files
-                </p>
-                <label className="button button-secondary">
-                  Choose documents
-                  <input
-                    type="file"
-                    multiple
-                    accept={acceptedExtensions}
-                    onChange={handleFiles}
-                    hidden
-                  />
-                </label>
-              </div>
-              {error && <p className="form-error">{error}</p>}
-              <div className="evidence-list">
-                {files.map((file, index) => (
-                  <div key={`${file}-${index}`}>
-                    <span>
-                      <Icon name="file" />
-                    </span>
-                    <div>
-                      <b>{file}</b>
-                      <small>Attached to this task</small>
+
+              {canEditContent ? (
+                <>
+                  <label className="field-label">
+                    {isRevision
+                      ? "Revise your work for the requested changes"
+                      : "Write your work directly in this task"}
+                  </label>
+                  <div className="editor-shell">
+                    <div className="editor-toolbar">
+                      <button
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          document.execCommand("bold");
+                        }}
+                      >
+                        <b>B</b>
+                      </button>
+                      <button
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          document.execCommand("italic");
+                        }}
+                      >
+                        <i>I</i>
+                      </button>
+                      <button
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          document.execCommand("underline");
+                        }}
+                      >
+                        <u>U</u>
+                      </button>
+                      <span />
+                      <button
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          document.execCommand("insertUnorderedList");
+                        }}
+                      >
+                        • List
+                      </button>
+                      <button
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          document.execCommand("insertOrderedList");
+                        }}
+                      >
+                        1. List
+                      </button>
                     </div>
-                    <button
-                      onClick={() =>
-                        setFiles((current) =>
-                          current.filter((_, i) => i !== index),
-                        )
-                      }
-                    >
-                      <Icon name="trash" size={17} />
-                    </button>
+                    <div
+                      ref={editorRef}
+                      className="rich-editor"
+                      contentEditable
+                      suppressContentEditableWarning
+                      dangerouslySetInnerHTML={{ __html: draft }}
+                      data-placeholder="Start writing your response, notes, analysis, or final work here..."
+                    />
                   </div>
-                ))}
-              </div>
-              <div className="task-actions">
-                <Button variant="secondary" onClick={saveDraft}>
-                  Save evidence
-                </Button>
-                <Button onClick={() => setTab("Work area")}>
-                  Continue working <Icon name="arrow" />
-                </Button>
-              </div>
+                  <p className="editor-note">
+                    <Icon name="shield" size={14} />{" "}
+                    {isRevision
+                      ? "Changes are tracked. Submit again when done."
+                      : "Drafts are private to you until you submit. Autosaved locally."}
+                  </p>
+                  {error && <p className="form-error">{error}</p>}
+                  <div className="task-actions">
+                    <Button
+                      variant="secondary"
+                      onClick={saveDraft}
+                      disabled={saving}
+                    >
+                      {saving ? "Saving..." : "Save draft"}
+                    </Button>
+                    <Button onClick={submit} disabled={submitting}>
+                      <Icon name="send" />
+                      {submitting
+                        ? "Submitting..."
+                        : isRevision
+                          ? "Submit revision"
+                          : "Submit for review"}
+                    </Button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="info-callout">
+                    <Icon name="shield" />
+                    <p>
+                      {status === "in-review"
+                        ? "Your work is under review by the group leader."
+                        : "This task has been completed and is locked."}
+                    </p>
+                  </div>
+                  <div
+                    className="rich-editor"
+                    style={{ background: "#f9fafb", marginTop: 12 }}
+                    dangerouslySetInnerHTML={{ __html: draft }}
+                  />
+                </>
+              )}
             </div>
           )}
+
           {tab === "Comments" && (
             <div className="comments-panel">
               {comments.map((item) => {
@@ -380,10 +494,11 @@ export default function TaskWorkspace({ task, updateTask, close, notify }) {
               </div>
             </div>
           )}
+
           {tab === "History" && (
             <div className="history-list">
               {history.map((item, index) => (
-                <div key={item[0]}>
+                <div key={`${item[0]}-${index}`}>
                   <i
                     className={index === history.length - 1 ? "current" : ""}
                   />

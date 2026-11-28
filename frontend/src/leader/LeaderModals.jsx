@@ -10,9 +10,74 @@ import {
   LSelect,
   LeaderModal,
 } from "../components/LeaderUI.jsx";
-
-// ---- shared helpers: backend shapes -> what the modals render ----
+import api from "../api/axios.js";
+import "../styles/lecturer.css";
+// ---- shared helpers ----
 const DONE = ["done", "complete", "completed"];
+
+const formatDate = (value) => {
+  if (!value) return "—";
+  const d = new Date(value);
+  return Number.isNaN(d.getTime())
+    ? "—"
+    : d.toLocaleDateString("en-GB", {
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+      });
+};
+
+const formatStamp = (value) => {
+  if (!value) return "—";
+  const d = new Date(value);
+  return Number.isNaN(d.getTime())
+    ? "—"
+    : d.toLocaleString("en-US", {
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+      });
+};
+
+// Preserve paragraph structure but make the output safe for React.
+// Any script/style tags get stripped; paragraphs, lists, bold, italics
+// survive.
+const sanitizeHtml = (html) => {
+  const raw = String(html ?? "");
+  // Strip script/style/event handlers first
+  const cleaned = raw
+    .replace(/<script[\s\S]*?<\/script>/gi, "")
+    .replace(/<style[\s\S]*?<\/style>/gi, "")
+    .replace(/\son\w+\s*=\s*"[^"]*"/gi, "")
+    .replace(/\son\w+\s*=\s*'[^']*'/gi, "")
+    .replace(/\son\w+\s*=\s*[^\s>]+/gi, "");
+  return cleaned;
+};
+
+const hasVisibleContent = (html) =>
+  String(html ?? "")
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&nbsp;/g, " ")
+    .replace(/\s+/g, " ")
+    .trim().length > 0;
+
+const STATUS_LABEL = {
+  todo: "To do",
+  "in-progress": "In progress",
+  "in-review": "In review",
+  done: "Complete",
+};
+
+const STATUS_TONE = {
+  todo: "slate",
+  "in-progress": "violet",
+  "in-review": "amber",
+  done: "green",
+};
+
+const errorText = (err, fallback) =>
+  err?.response?.data?.message ?? err?.message ?? fallback;
 
 const initialsOf = (name) =>
   name
@@ -42,7 +107,6 @@ const formatDue = (value) => {
     : date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
 };
 
-// backend status <-> label used in the UI
 const STATUS_TO_LABEL = {
   todo: "To do",
   "in-progress": "In progress",
@@ -72,6 +136,7 @@ const fileName = (file) =>
 
 const idOf = (ref) => String(ref?._id ?? ref ?? "");
 
+// ---------- TaskModal ----------
 export function TaskModal({ task, members, close, save }) {
   const [form, setForm] = useState(() =>
     task
@@ -95,7 +160,7 @@ export function TaskModal({ task, members, close, save }) {
   const [notifyMember, setNotifyMember] = useState(true);
   const change = (key, value) =>
     setForm((current) => ({ ...current, [key]: value }));
-  // Sends a backend-shaped payload (ids and backend status values).
+
   const submit = () =>
     save({
       title: form.title,
@@ -106,6 +171,7 @@ export function TaskModal({ task, members, close, save }) {
       status: LABEL_TO_STATUS[form.status] ?? "todo",
       notifyAssignee: notifyMember,
     });
+
   return (
     <LeaderModal
       title={task ? "Edit project task" : "Create a new task"}
@@ -192,12 +258,12 @@ export function TaskModal({ task, members, close, save }) {
   );
 }
 
+// ---------- InviteModal ----------
 export function InviteModal({ close, invite, inviteCode }) {
   const { students } = useUser();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [role, setRole] = useState("Member");
-  // Match the typed email to a registered user so the backend gets a userId.
   const existing = useMemo(
     () =>
       (students || []).find(
@@ -282,8 +348,8 @@ export function InviteModal({ close, invite, inviteCode }) {
   );
 }
 
+// ---------- MemberModal ----------
 export function MemberModal({ member, tasks = [], close, reassign, remove }) {
-  // `tasks` is already this member's tasks; compute their stats from it.
   const stats = useMemo(() => {
     const completed = tasks.filter((task) =>
       DONE.includes(String(task.status).toLowerCase()),
@@ -364,8 +430,8 @@ export function MemberModal({ member, tasks = [], close, reassign, remove }) {
   );
 }
 
+// ---------- ReassignModal ----------
 export function ReassignModal({ member, members, tasks, close, save }) {
-  // Match by member id (the backend stores an id, not a name).
   const memberTasks = tasks.filter(
     (task) => idOf(task.assignee) === String(member._id),
   );
@@ -419,85 +485,428 @@ export function ReassignModal({ member, members, tasks, close, save }) {
   );
 }
 
-export function ReviewModal({ review, close, decide }) {
-  // `review` is the raw assessment answer from the backend.
-  const rawFiles = review.files ?? review.attachments ?? [];
-  const files = rawFiles.map(fileName);
-  const memberName = review.user?.name ?? review.member ?? "Unknown member";
-  const taskTitle =
-    review.assessment?.title ??
-    review.title ??
-    review.task?.title ??
-    "Submission";
-  const note =
-    review.note ?? review.text ?? review.comment ?? "No submission note.";
+// ---------- ReviewModal (the one that needed the fix) ----------
+export function ReviewModal({
+  review,
+  members = [],
+  close,
+  notify,
+  onRefresh,
+}) {
   const [feedback, setFeedback] = useState("");
-  const [activeFile, setActiveFile] = useState(files[0]);
-  const activeRaw = rawFiles[files.indexOf(activeFile)];
-  const activeUrl =
-    typeof activeRaw === "object" ? (activeRaw?.url ?? activeRaw?.path) : null;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  if (!review) return null;
+
+  const assigneeId = idOf(review.assignee);
+  const assigneeObj =
+    typeof review.assignee === "object" && review.assignee?._id
+      ? review.assignee
+      : (members.find((m) => String(m._id) === assigneeId) ?? null);
+  const assigneeName = assigneeObj?.name ?? "Unassigned";
+  const assigneeInitials = initialsOf(assigneeName);
+  const assigneeEmail = assigneeObj?.email ?? "";
+
+  const status = review.status;
+  const isPending = status === "in-review";
+
+  const safeContent = sanitizeHtml(review.content);
+  const safeDescription = sanitizeHtml(review.description);
+  const hasContent = hasVisibleContent(safeContent);
+  const hasDescription = hasVisibleContent(safeDescription);
+
+  const callUpdate = async (payload, successMsg) => {
+    setBusy(true);
+    setError("");
+    try {
+      await api.put(`/subtasks/${review._id}`, payload);
+      notify?.(successMsg);
+      if (onRefresh) await onRefresh();
+      close();
+    } catch (err) {
+      setError(errorText(err, "Update failed"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const approve = () =>
+    callUpdate({ status: "done" }, `Approved "${review.title}"`);
+
+  const requestChanges = () => {
+    if (!feedback.trim()) {
+      setError("Add feedback before requesting changes.");
+      return;
+    }
+    return callUpdate(
+      { status: "in-progress", comment: feedback.trim() },
+      `Sent "${review.title}" back for revision`,
+    );
+  };
+
   return (
     <LeaderModal
-      title="Review submitted work"
-      subtitle={`${taskTitle} · Submitted by ${memberName}`}
+      wide
+      title={review.title ?? "Review submission"}
+      subtitle={`${assigneeName} · ${
+        STATUS_LABEL[status] ?? status
+      } · Due ${formatDate(review.dueDate)}`}
       close={close}
+      footer={
+        isPending ? (
+          <>
+            <LButton kind="secondary" onClick={close} disabled={busy}>
+              Close
+            </LButton>
+            <LButton kind="secondary" onClick={requestChanges} disabled={busy}>
+              <LIcon name="edit" /> Request changes
+            </LButton>
+            <LButton onClick={approve} disabled={busy}>
+              <LIcon name="check" /> {busy ? "Working…" : "Approve & complete"}
+            </LButton>
+          </>
+        ) : (
+          <LButton kind="secondary" onClick={close}>
+            Close
+          </LButton>
+        )
+      }
     >
-      <div className="l-review-modal">
-        <div className="l-file-preview">
-          <div>
-            <LIcon name="file" size={38} />
-            <b>{activeFile ?? "No files attached"}</b>
-            <small>Document preview</small>
-          </div>
-          <LButton
-            kind="secondary"
-            disabled={!activeUrl}
-            onClick={() => window.open(activeUrl, "_blank", "noopener")}
-          >
-            <LIcon name="download" /> Download
-          </LButton>
+      {error && <div className="rm-error">{error}</div>}
+
+      <div className="rm-assignee">
+        <LAvatar initials={assigneeInitials} />
+        <div className="rm-assignee-info">
+          <b>{assigneeName}</b>
+          <small>{assigneeEmail || "Assigned member"}</small>
         </div>
-        <div className="l-review-files">
-          {files.map((file) => (
-            <button
-              key={file}
-              className={activeFile === file ? "active" : ""}
-              onClick={() => setActiveFile(file)}
-            >
-              <LIcon name="file" size={15} />
-              {file}
-            </button>
-          ))}
-        </div>
-        <div className="l-submission-note">
-          <b>Member’s submission note</b>
-          <p>{note}</p>
-        </div>
-        <label className="l-field">
-          <span>Feedback to member</span>
-          <textarea
-            value={feedback}
-            onChange={(event) => setFeedback(event.target.value)}
-            placeholder="Give specific, actionable feedback or explain your decision..."
-          />
-        </label>
-        <div className="l-review-decisions">
-          <LButton
-            kind="warning"
-            disabled={!feedback.trim()}
-            onClick={() => decide("Revision required", feedback)}
-          >
-            <LIcon name="edit" /> Request revision
-          </LButton>
-          <LButton kind="success" onClick={() => decide("Accepted", feedback)}>
-            <LIcon name="check" /> Accept work
-          </LButton>
+        <div className="rm-assignee-badges">
+          <LBadge tone={STATUS_TONE[status] ?? "slate"}>
+            {STATUS_LABEL[status] ?? status}
+          </LBadge>
+          <LBadge tone="slate">
+            {(review.priority ?? "medium").toUpperCase()}
+          </LBadge>
         </div>
       </div>
+
+      <div className="l-detail-stats">
+        <div>
+          <LIcon name="calendar" />
+          <span>
+            <small>Due</small>
+            <b>{formatDate(review.dueDate)}</b>
+          </span>
+        </div>
+        <div>
+          <LIcon name="clock" />
+          <span>
+            <small>Last update</small>
+            <b>{formatStamp(review.updatedAt ?? review.createdAt)}</b>
+          </span>
+        </div>
+        <div>
+          <LIcon name="check" />
+          <span>
+            <small>Completed</small>
+            <b>{review.completedAt ? formatDate(review.completedAt) : "—"}</b>
+          </span>
+        </div>
+      </div>
+
+      {hasDescription && (
+        <>
+          <h3 className="l-section-label">Task brief</h3>
+          <div
+            className="rm-content-block rm-content-block--brief"
+            dangerouslySetInnerHTML={{ __html: safeDescription }}
+          />
+        </>
+      )}
+
+      <h3 className="l-section-label">Submitted work</h3>
+      {hasContent ? (
+        <div
+          className="rm-content-block"
+          dangerouslySetInnerHTML={{ __html: safeContent }}
+        />
+      ) : (
+        <div className="rm-empty">
+          The member has not written any content yet.
+        </div>
+      )}
+
+      {review.comment && String(review.comment).trim() && (
+        <>
+          <h3 className="l-section-label">Member note</h3>
+          <div className="rm-note">{review.comment}</div>
+        </>
+      )}
+
+      {isPending && (
+        <>
+          <h3 className="l-section-label">
+            Feedback to member (required for revision)
+          </h3>
+          <textarea
+            className="rm-feedback"
+            value={feedback}
+            onChange={(e) => setFeedback(e.target.value)}
+            placeholder="What needs to change? Be specific so the member can act on it."
+          />
+
+          <div className="rm-info">
+            <LIcon name="shield" size={14} />
+            <span>
+              Approving marks the subtask complete and locks it for the member.
+              Requesting changes sends it back to their work area with your
+              feedback.
+            </span>
+          </div>
+        </>
+      )}
     </LeaderModal>
   );
 }
+// export function ReviewModal({
+//   review,
+//   members = [],
+//   close,
+//   notify,
+//   onRefresh,
+// }) {
+//   const [feedback, setFeedback] = useState("");
+//   const [busy, setBusy] = useState(false);
+//   const [error, setError] = useState("");
 
+//   if (!review) return null;
+
+//   const assigneeId = idOf(review.assignee);
+//   const assigneeObj =
+//     typeof review.assignee === "object" && review.assignee?._id
+//       ? review.assignee
+//       : (members.find((m) => String(m._id) === assigneeId) ?? null);
+//   const assigneeName = assigneeObj?.name ?? "Unassigned";
+//   const assigneeInitials = initialsOf(assigneeName);
+//   const assigneeEmail = assigneeObj?.email ?? "";
+
+//   const status = review.status;
+//   const isPending = status === "in-review";
+
+//   const safeContent = sanitizeHtml(review.content);
+//   const safeDescription = sanitizeHtml(review.description);
+//   const hasContent = hasVisibleContent(safeContent);
+//   const hasDescription = hasVisibleContent(safeDescription);
+
+//   const callUpdate = async (payload, successMsg) => {
+//     setBusy(true);
+//     setError("");
+//     try {
+//       await api.put(`/subtasks/${review._id}`, payload);
+//       notify?.(successMsg);
+//       if (onRefresh) await onRefresh();
+//       close();
+//     } catch (err) {
+//       setError(errorText(err, "Update failed"));
+//     } finally {
+//       setBusy(false);
+//     }
+//   };
+
+//   const approve = () =>
+//     callUpdate({ status: "done" }, `Approved "${review.title}"`);
+
+//   const requestChanges = () => {
+//     if (!feedback.trim()) {
+//       setError("Add feedback before requesting changes.");
+//       return;
+//     }
+//     return callUpdate(
+//       { status: "in-progress", comment: feedback.trim() },
+//       `Sent "${review.title}" back for revision`,
+//     );
+//   };
+
+//   return (
+//     <LeaderModal
+//       wide
+//       title={review.title ?? "Review submission"}
+//       subtitle={`${assigneeName} · ${
+//         STATUS_LABEL[status] ?? status
+//       } · Due ${formatDate(review.dueDate)}`}
+//       close={close}
+//       footer={
+//         isPending ? (
+//           <>
+//             <LButton kind="secondary" onClick={close} disabled={busy}>
+//               Close
+//             </LButton>
+//             <LButton kind="secondary" onClick={requestChanges} disabled={busy}>
+//               <LIcon name="edit" /> Request changes
+//             </LButton>
+//             <LButton onClick={approve} disabled={busy}>
+//               <LIcon name="check" /> {busy ? "Working…" : "Approve & complete"}
+//             </LButton>
+//           </>
+//         ) : (
+//           <LButton kind="secondary" onClick={close}>
+//             Close
+//           </LButton>
+//         )
+//       }
+//     >
+//       {error && <p className="form-error">{error}</p>}
+
+//       <div
+//         style={{
+//           display: "flex",
+//           alignItems: "center",
+//           gap: 12,
+//           padding: 12,
+//           background: "#f6f9fd",
+//           border: "1px solid #e0e8f2",
+//           borderRadius: 10,
+//           marginBottom: 14,
+//         }}
+//       >
+//         <LAvatar initials={assigneeInitials} />
+//         <div style={{ flex: 1 }}>
+//           <b style={{ display: "block", fontSize: 14 }}>{assigneeName}</b>
+//           <small style={{ color: "#6d7886", fontSize: 12 }}>
+//             {assigneeEmail || "Assigned member"}
+//           </small>
+//         </div>
+//         <LBadge tone={STATUS_TONE[status] ?? "slate"}>
+//           {STATUS_LABEL[status] ?? status}
+//         </LBadge>
+//         <LBadge tone="slate">
+//           {(review.priority ?? "medium").toUpperCase()}
+//         </LBadge>
+//       </div>
+
+//       <div className="l-detail-stats">
+//         <div>
+//           <LIcon name="calendar" />
+//           <span>
+//             <small>Due</small>
+//             <b>{formatDate(review.dueDate)}</b>
+//           </span>
+//         </div>
+//         <div>
+//           <LIcon name="clock" />
+//           <span>
+//             <small>Last update</small>
+//             <b>{formatStamp(review.updatedAt ?? review.createdAt)}</b>
+//           </span>
+//         </div>
+//         <div>
+//           <LIcon name="check" />
+//           <span>
+//             <small>Completed</small>
+//             <b>{review.completedAt ? formatDate(review.completedAt) : "—"}</b>
+//           </span>
+//         </div>
+//       </div>
+
+//       {hasDescription && (
+//         <>
+//           <h3 className="l-section-label">Task brief</h3>
+//           <div
+//             className="l-card"
+//             style={{
+//               padding: 14,
+//               background: "#fafbfd",
+//               lineHeight: 1.6,
+//               fontSize: 14,
+//               maxHeight: 200,
+//               overflowY: "auto",
+//             }}
+//             dangerouslySetInnerHTML={{ __html: safeDescription }}
+//           />
+//         </>
+//       )}
+
+//       <h3 className="l-section-label">Submitted work</h3>
+//       {hasContent ? (
+//         <div
+//           className="l-card"
+//           style={{
+//             padding: 16,
+//             background: "#fff",
+//             border: "1px solid #e0e8f2",
+//             lineHeight: 1.6,
+//             fontSize: 14,
+//             maxHeight: 320,
+//             overflowY: "auto",
+//           }}
+//           dangerouslySetInnerHTML={{ __html: safeContent }}
+//         />
+//       ) : (
+//         <div
+//           className="l-card"
+//           style={{
+//             padding: 16,
+//             background: "#fafbfd",
+//             color: "#8793a0",
+//             fontSize: 13,
+//             textAlign: "center",
+//           }}
+//         >
+//           The member has not written any content yet.
+//         </div>
+//       )}
+
+//       {review.comment && String(review.comment).trim() && (
+//         <>
+//           <h3 className="l-section-label">Member note</h3>
+//           <div
+//             className="l-card"
+//             style={{
+//               padding: 12,
+//               background: "#fff9e6",
+//               fontSize: 13,
+//               whiteSpace: "pre-wrap",
+//             }}
+//           >
+//             {review.comment}
+//           </div>
+//         </>
+//       )}
+
+//       {isPending && (
+//         <>
+//           <h3 className="l-section-label">
+//             Feedback to member (required for revision)
+//           </h3>
+//           <textarea
+//             value={feedback}
+//             onChange={(e) => setFeedback(e.target.value)}
+//             placeholder="What needs to change? Be specific so the member can act on it."
+//             style={{
+//               width: "100%",
+//               minHeight: 100,
+//               padding: 12,
+//               border: "1px solid #d9e0e7",
+//               borderRadius: 8,
+//               fontSize: 14,
+//               fontFamily: "inherit",
+//               resize: "vertical",
+//             }}
+//           />
+
+//           <div className="l-info" style={{ marginTop: 12 }}>
+//             <LIcon name="shield" size={14} /> Approving marks the subtask
+//             complete and locks it for the member. Requesting changes sends it
+//             back to their work area with your feedback.
+//           </div>
+//         </>
+//       )}
+//     </LeaderModal>
+//   );
+// }
+
+// ---------- SubmitModal ----------
 export function SubmitModal({ close, submit, tasks = [], reviews = [] }) {
   const [confirmed, setConfirmed] = useState(false);
   const [message, setMessage] = useState("");
@@ -585,6 +994,7 @@ export function SubmitModal({ close, submit, tasks = [], reviews = [] }) {
   );
 }
 
+// ---------- ConfirmModal ----------
 export function ConfirmModal({ title, message, close, confirm }) {
   return (
     <LeaderModal

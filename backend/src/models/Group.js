@@ -8,9 +8,10 @@ const subtaskSchema = new mongoose.Schema(
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
     status: {
       type: String,
-      enum: ["todo", "in-review", "in-progress", "done"],
+      enum: ["todo", "in-review", "in-progress", "done", "revision"],
       default: "todo",
     },
+    revisionNote: { type: String, default: "" },
     priority: {
       type: String,
       enum: ["low", "medium", "high"],
@@ -18,6 +19,8 @@ const subtaskSchema = new mongoose.Schema(
     },
     dueDate: { type: Date },
     completedAt: { type: Date },
+    content: { type: String, default: "" },
+    comment: { type: String, default: "" },
   },
   { timestamps: true },
 );

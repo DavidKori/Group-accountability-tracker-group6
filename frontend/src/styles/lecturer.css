@@ -296,3 +296,287 @@
     max-width: 40vw;
   }
 }
+/* ─────────────────────────────────────────────────────────────────────
+   Review modal — scoped styles
+   All classes use the `rm-` prefix so they can't collide with existing
+   `.l-*` classes. Nothing here overrides anything already defined.
+   ───────────────────────────────────────────────────────────────────── */
+
+/* Assignee card at the top of the modal */
+.rm-assignee {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  background: #f6f9fd;
+  border: 1px solid #e0e8f2;
+  border-radius: 10px;
+  margin-bottom: 14px;
+}
+
+.rm-assignee-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.rm-assignee-info b {
+  display: block;
+  font-size: 14px;
+  color: #1d2433;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rm-assignee-info small {
+  display: block;
+  font-size: 12px;
+  color: #6d7886;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rm-assignee-badges {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* Content blocks (task brief + submitted work) */
+.rm-content-block {
+  padding: 16px;
+  background: #fff;
+  border: 1px solid #e0e8f2;
+  border-radius: 10px;
+  line-height: 1.6;
+  font-size: 14px;
+  color: #2c3444;
+  max-height: 320px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+}
+
+.rm-content-block p {
+  margin: 0 0 10px;
+}
+
+.rm-content-block p:last-child {
+  margin-bottom: 0;
+}
+
+.rm-content-block ul,
+.rm-content-block ol {
+  margin: 8px 0;
+  padding-left: 22px;
+}
+
+.rm-content-block li {
+  margin-bottom: 4px;
+}
+
+.rm-content-block b,
+.rm-content-block strong {
+  font-weight: 700;
+  color: #1d2433;
+}
+
+.rm-content-block i,
+.rm-content-block em {
+  font-style: italic;
+}
+
+.rm-content-block u {
+  text-decoration: underline;
+}
+
+.rm-content-block h1,
+.rm-content-block h2,
+.rm-content-block h3 {
+  margin: 12px 0 6px;
+  font-size: 15px;
+  font-weight: 700;
+  color: #1d2433;
+}
+
+.rm-content-block a {
+  color: #2c63bf;
+  text-decoration: underline;
+}
+
+.rm-content-block pre,
+.rm-content-block code {
+  font-family: "SFMono-Regular", Consolas, monospace;
+  font-size: 13px;
+  background: #f4f6f8;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+
+.rm-content-block pre {
+  padding: 10px;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.rm-content-block blockquote {
+  margin: 8px 0;
+  padding: 8px 12px;
+  border-left: 3px solid #d9e0e7;
+  color: #5d6876;
+  background: #fafbfd;
+}
+
+/* Variant: brief version is a bit shorter and uses a softer background */
+.rm-content-block--brief {
+  background: #fafbfd;
+  max-height: 200px;
+}
+
+/* Empty state */
+.rm-empty {
+  padding: 16px;
+  background: #fafbfd;
+  border: 1px dashed #d9e0e7;
+  border-radius: 10px;
+  color: #8793a0;
+  font-size: 13px;
+  text-align: center;
+}
+
+/* Member note card */
+.rm-note {
+  padding: 12px;
+  background: #fff9e6;
+  border: 1px solid #f0e2b6;
+  border-radius: 8px;
+  font-size: 13px;
+  color: #5f5024;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+}
+
+/* Feedback textarea */
+.rm-feedback {
+  width: 100%;
+  min-height: 100px;
+  padding: 12px;
+  border: 1px solid #d9e0e7;
+  border-radius: 8px;
+  font-size: 14px;
+  font-family: inherit;
+  color: #2c3444;
+  background: #fff;
+  resize: vertical;
+  line-height: 1.5;
+  outline: none;
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.rm-feedback:focus {
+  border-color: #8fb2e7;
+  box-shadow: 0 0 0 3px rgba(53, 111, 197, 0.08);
+}
+
+/* Info banner at the bottom (replaces inline style previously used) */
+.rm-info {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  background: #edf4ff;
+  border: 1px solid #d5e3f8;
+  border-radius: 8px;
+  color: #3d659a;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.rm-info svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+  color: #2c63bf;
+}
+
+/* Error banner inside the modal */
+.rm-error {
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  background: #fff0f2;
+  border: 1px solid #f0c9d1;
+  border-radius: 8px;
+  color: #ac3c4e;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+/* Mobile adjustments */
+@media (max-width: 640px) {
+  .rm-assignee {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .rm-assignee-badges {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .rm-content-block {
+    padding: 12px;
+    max-height: 240px;
+    font-size: 13px;
+  }
+}
+
+.leader-sidebar-profile-link {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  color: inherit;
+}
+
+.leader-sidebar-profile-link span {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.leader-sidebar-profile-link b {
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.leader-sidebar-profile-link small {
+  color: #9189a8;
+  font-size: 11px;
+}
+.l-reorder-btn {
+  width: 28px;
+  height: 24px;
+  border: 1px solid #d9e0e7;
+  border-radius: 4px;
+  background: #fff;
+  cursor: pointer;
+  font-size: 11px;
+  padding: 0;
+}
+.l-reorder-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}

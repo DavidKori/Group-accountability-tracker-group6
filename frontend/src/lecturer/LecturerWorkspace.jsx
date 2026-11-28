@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
 import { Avatar, Button, Icon } from "../components/LecturerUI.jsx";
-import { seedSubmissions } from "./data.js";
 import Portfolio from "./Portfolio.jsx";
 import GroupsPage from "./Groups.jsx";
 import TasksPage from "./MainTasks.jsx";
@@ -12,12 +11,13 @@ import NotificationsPage from "./pages/Notifications.jsx";
 import {
   AssessmentModal,
   ConfirmModal,
+  FinalSubmissionModal,
+  GroupDetail,
   GroupModal,
   InviteModal,
   StudentModal,
   TaskModal,
 } from "./LecturerModals.jsx";
-import GroupDetail from "./LecturerModals.jsx"; // adjust if GroupDetail lives elsewhere
 import api from "../api/axios.js";
 import { useTask } from "../context/taskContext.jsx";
 import { useUser } from "../context/userContext.jsx";
@@ -34,13 +34,21 @@ import {
   useLocation,
 } from "react-router-dom";
 
+const unwrap = (data, key) => {
+  const value = Array.isArray(data)
+    ? data
+    : (data?.[key] ?? data?.data ?? data?.items);
+  return Array.isArray(value) ? value : [];
+};
+
 export default function LecturerWorkspace({ logout }) {
   const navigate = useNavigate();
   const location = useLocation();
 
   const [mobile, setMobile] = useState(false);
-  const [submissions, setSubmissions] = useState(seedSubmissions);
   const [toast, setToast] = useState("");
+  const [submissions, setSubmissions] = useState([]);
+  const [finalSubmissions, setFinalSubmissions] = useState([]);
 
   const { groups, setGroups, setLoading } = useGroup();
   const { unreadCount, fetchUnreadCount } = useNotification();
@@ -61,18 +69,21 @@ export default function LecturerWorkspace({ logout }) {
   };
 
   const active =
-    Object.entries(routes).find(
-      ([, path]) =>
-        location.pathname === path || location.pathname.startsWith(path + "/"),
-    )?.[0] ?? "Portfolio";
+    Object.entries(routes)
+      .filter(
+        ([, path]) =>
+          location.pathname === path ||
+          location.pathname.startsWith(path + "/"),
+      )
+      .sort((a, b) => b[1].length - a[1].length)[0]?.[0] ?? "Portfolio";
 
-  // URL shape: /lecturer/<section>/<modal>/<id?>
+  // URL: /lecturer/<section>/<modal>/<id?>
   const pathParts = location.pathname.split("/").filter(Boolean);
   const modal =
     pathParts[0] === "lecturer" && pathParts[2] ? pathParts[2] : null;
   const selectedId = pathParts[3] ?? null;
 
-  // Look up the selected item from context so refresh survives.
+  // Resolve selected item from the correct source array
   const selected = useMemo(() => {
     if (!selectedId) return null;
     const pick = (arr) =>
@@ -91,10 +102,12 @@ export default function LecturerWorkspace({ logout }) {
         return pick(users);
       case "submission":
         return pick(submissions);
+      case "finalSubmission":
+        return pick(finalSubmissions);
       default:
         return null;
     }
-  }, [modal, selectedId, groups, tasks, users, submissions]);
+  }, [modal, selectedId, groups, tasks, users, submissions, finalSubmissions]);
 
   const modalSection = {
     group: "Groups",
@@ -103,6 +116,7 @@ export default function LecturerWorkspace({ logout }) {
     task: "Main tasks",
     archiveTask: "Main tasks",
     submission: "Submissions",
+    finalSubmission: "Submissions",
     student: "Students",
     invite: "Settings",
   };
@@ -118,6 +132,7 @@ export default function LecturerWorkspace({ logout }) {
     const id = item?._id ?? item?.id ?? null;
     navigate(id ? `${base}/${id}` : base);
   };
+
   const close = () => {
     const base =
       pathParts[0] === "lecturer" && pathParts[1]
@@ -125,29 +140,15 @@ export default function LecturerWorkspace({ logout }) {
         : routes[active];
     navigate(base);
   };
-  // const close = () => {
-  //    const base = `${routes[active]}`;
-  //    navigate(base);
-  //   navigate(routes[active]);
-  // };
 
-  useEffect(() => {
-    getTasks();
-    getUsers();
-    getGroups();
-    fetchUnreadCount();
-    fetchModules();
-  }, []);
-
+  // ── Loaders ────────────────────────────────────────────────────────
   const getTasks = async () => {
     try {
       const response = await api.get("projects");
-      const data =
-        response?.data?.tasks ?? response?.data?.data ?? response?.data ?? [];
-      //console.log("data:", response, data);
-      setTasks(Array.isArray(data) ? data : []);
+      const data = unwrap(response.data, "projects");
+      setTasks(data);
     } catch (error) {
-      //console.error("getTasks:", error);
+      console.error("getTasks:", error);
     }
   };
 
@@ -155,14 +156,12 @@ export default function LecturerWorkspace({ logout }) {
     setLoading(true);
     try {
       const response = await api.get("users");
-      const data =
-        response?.data?.data ?? response?.data?.users ?? response?.data ?? [];
-      const list = Array.isArray(data) ? data : [];
-      setUsers(list);
-      setLeaders(list.filter((u) => u.role === "leader"));
-      setStudents(list.filter((u) => u.role !== "lecturer"));
+      const data = unwrap(response.data, "users");
+      setUsers(data);
+      setLeaders(data.filter((u) => u.role === "leader"));
+      setStudents(data.filter((u) => u.role !== "lecturer"));
     } catch (error) {
-      //console.error("getUsers:", error);
+      console.error("getUsers:", error);
     } finally {
       setLoading(false);
     }
@@ -171,14 +170,61 @@ export default function LecturerWorkspace({ logout }) {
   const getGroups = async () => {
     try {
       const response = await api.get("groups");
-      const data =
-        response?.data?.groups ?? response?.data?.data ?? response?.data ?? [];
-      setGroups(Array.isArray(data) ? data : []);
+      const data = unwrap(response.data, "groups");
+      setGroups(data);
     } catch (error) {
-      //console.error("getGroups:", error);
+      console.error("getGroups:", error);
     }
   };
 
+  const getFinalSubmissions = async () => {
+    try {
+      const response = await api.get("/final-submissions");
+      const data = unwrap(response.data, "submissions");
+      setFinalSubmissions(data);
+    } catch (error) {
+      console.error("final submissions:", error);
+    }
+  };
+
+  const getAssessmentAnswers = async () => {
+    try {
+      const { data } = await api.get("/assessments");
+      const assessments = unwrap(data, "assessments");
+      const lists = await Promise.all(
+        assessments.map((a) =>
+          api
+            .get(`/assessments/${a._id}/answers`)
+            .then((res) =>
+              unwrap(res.data, "answers").map((answer) => ({
+                ...answer,
+                assessment:
+                  answer.assessment && typeof answer.assessment === "object"
+                    ? answer.assessment
+                    : { _id: a._id, title: a.title },
+              })),
+            )
+            .catch(() => []),
+        ),
+      );
+      setSubmissions(lists.flat());
+    } catch (error) {
+      console.error("assessment answers:", error);
+    }
+  };
+
+  useEffect(() => {
+    getTasks();
+    getUsers();
+    getGroups();
+    getFinalSubmissions();
+    getAssessmentAnswers();
+    fetchUnreadCount();
+    fetchModules();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // ── Group/Task mutations ──────────────────────────────────────────
   const createGroup = async (group) => {
     const response = await api.post("/groups", group);
     return response.data;
@@ -199,21 +245,30 @@ export default function LecturerWorkspace({ logout }) {
     return response.data;
   };
 
+  // ── Derived display data ─────────────────────────────────────────
   const period = useMemo(() => getAcademicPeriod(), []);
   const activeModuleCount = useMemo(
     () => (modules || []).filter((m) => m.isActive !== false).length,
     [modules],
   );
 
+  const pendingFinalCount = useMemo(
+    () => finalSubmissions.filter((s) => s.status === "submitted").length,
+    [finalSubmissions],
+  );
+
+  const pendingAssessmentCount = useMemo(
+    () =>
+      submissions.filter((a) => a.status === "submitted" && !a.assessedAt)
+        .length,
+    [submissions],
+  );
+
   const nav = [
     ["Portfolio", "home"],
     ["Groups", "users", groups?.length || 0],
     ["Main tasks", "tasks", tasks?.length || 0],
-    [
-      "Submissions",
-      "file",
-      submissions?.filter((i) => i.status === "Ready to assess").length || 0,
-    ],
+    ["Submissions", "file", pendingFinalCount + pendingAssessmentCount],
     ["Notifications", "bell", unreadCount],
     ["Contribution reports", "chart"],
     ["Settings", "settings"],
@@ -267,22 +322,27 @@ export default function LecturerWorkspace({ logout }) {
         </nav>
         <div className="t-sidebar-profile">
           <Avatar
-            initials="DR"
-            onClick={() => {
-              navigate(routes.Settings);
-              setMobile(false);
-            }}
+            initials={
+              user?.name
+                ? user.name
+                    .split(" ")
+                    .map((p) => p[0])
+                    .join("")
+                    .slice(0, 2)
+                    .toUpperCase()
+                : "DR"
+            }
           />
           <span
             onClick={() => {
               navigate(routes.Settings);
               setMobile(false);
             }}
+            style={{ cursor: "pointer" }}
           >
             <b>{user?.name ?? "—"}</b>
             <small>Lecturer</small>
           </span>
-
           <button onClick={logout} aria-label="Log out" title="Logout">
             <Icon name="logout" />
           </button>
@@ -347,6 +407,7 @@ export default function LecturerWorkspace({ logout }) {
                 <Portfolio
                   groups={groups}
                   submissions={submissions}
+                  finalSubmissions={finalSubmissions}
                   setActive={(label) => navigate(routes[label])}
                   open={open}
                   exportReport={exportReport}
@@ -383,19 +444,31 @@ export default function LecturerWorkspace({ logout }) {
             <Route
               path="lecturer/submissions"
               element={
-                <SubmissionsPage submissions={submissions} open={open} />
+                <SubmissionsPage
+                  open={open}
+                  submissions={finalSubmissions}
+                  onRefresh={getFinalSubmissions}
+                />
               }
             />
             <Route
               path="lecturer/submissions/:modalName"
               element={
-                <SubmissionsPage submissions={submissions} open={open} />
+                <SubmissionsPage
+                  open={open}
+                  submissions={finalSubmissions}
+                  onRefresh={getFinalSubmissions}
+                />
               }
             />
             <Route
               path="lecturer/submissions/:modalName/:id"
               element={
-                <SubmissionsPage submissions={submissions} open={open} />
+                <SubmissionsPage
+                  open={open}
+                  submissions={finalSubmissions}
+                  onRefresh={getFinalSubmissions}
+                />
               }
             />
 
@@ -440,6 +513,8 @@ export default function LecturerWorkspace({ logout }) {
         </main>
       </div>
 
+      {/* ── Modals ──────────────────────────────────────────────────── */}
+
       {modal === "group" && (
         <GroupModal
           key={selectedId ?? "new"}
@@ -464,7 +539,7 @@ export default function LecturerWorkspace({ logout }) {
               await getGroups();
               close();
             } catch (error) {
-              //console.error("Group save failed:", error);
+              console.error("Group save failed:", error);
               notify("Failed to save group");
             }
           }}
@@ -492,6 +567,8 @@ export default function LecturerWorkspace({ logout }) {
             try {
               if (selected?._id) {
                 await api.put(`projects/${selected._id}`, record);
+              } else {
+                await api.post("projects", record);
               }
               await getTasks();
               notify(
@@ -502,10 +579,19 @@ export default function LecturerWorkspace({ logout }) {
               close();
               if (!selected) open("group");
             } catch (err) {
-              //console.error("Task save failed:", err);
+              console.error("Task save failed:", err);
               notify("Failed to save task");
             }
           }}
+        />
+      )}
+
+      {modal === "finalSubmission" && selected && (
+        <FinalSubmissionModal
+          submission={selected}
+          close={close}
+          onRefresh={getFinalSubmissions}
+          notify={notify}
         />
       )}
 
@@ -581,20 +667,33 @@ export default function LecturerWorkspace({ logout }) {
           key={selectedId}
           submission={selected}
           close={close}
-          save={(decision) => {
-            setSubmissions((prev) =>
-              prev.map((item) =>
-                String(item._id ?? item.id) === String(selectedId)
-                  ? { ...item, ...decision }
-                  : item,
-              ),
-            );
-            close();
-            notify(
-              decision.status === "Assessed"
-                ? "Assessment published to the group"
-                : "Change request sent to the group leader",
-            );
+          save={async (decision) => {
+            try {
+              const status =
+                decision.status === "Assessed"
+                  ? "assessed"
+                  : "changes_requested";
+              await api.post(
+                `/assessments/${
+                  selected.assessment?._id ?? selected.assessment
+                }/answers/${selected._id}/assess`,
+                {
+                  status,
+                  feedback: decision.feedback ?? "",
+                  scores: decision.scores ?? selected.scores ?? [],
+                },
+              );
+              await getAssessmentAnswers();
+              close();
+              notify(
+                decision.status === "Assessed"
+                  ? "Assessment published to the group"
+                  : "Change request sent to the group leader",
+              );
+            } catch (err) {
+              console.error("Assessment decision failed:", err);
+              notify("Failed to record assessment");
+            }
           }}
         />
       )}

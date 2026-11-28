@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useState } from "react";
 
 const paths = {
   home: <path d="m3 11 9-8 9 8v10h-6v-6H9v6H3z" />,
@@ -115,7 +115,7 @@ const paths = {
       <path d="M12 8v5M12 16.5v.01" />
     </>
   ),
-}
+};
 
 export function LIcon({ name, size = 20 }) {
   return (
@@ -132,7 +132,7 @@ export function LIcon({ name, size = 20 }) {
     >
       {paths[name]}
     </svg>
-  )
+  );
 }
 
 export function LButton({
@@ -141,6 +141,7 @@ export function LButton({
   onClick,
   disabled = false,
   type = "button",
+  title,
 }) {
   return (
     <button
@@ -148,18 +149,19 @@ export function LButton({
       disabled={disabled}
       onClick={onClick}
       className={`l-button l-button-${kind}`}
+      title={title}
     >
       {children}
     </button>
-  )
+  );
 }
 
 export function LBadge({ children, tone = "violet" }) {
-  return <span className={`l-badge l-badge-${tone}`}>{children}</span>
+  return <span className={`l-badge l-badge-${tone}`}>{children}</span>;
 }
 
 export function LAvatar({ initials, tone = "violet" }) {
-  return <span className={`l-avatar l-avatar-${tone}`}>{initials}</span>
+  return <span className={`l-avatar l-avatar-${tone}`}>{initials}</span>;
 }
 
 export function LProgress({ value, tone = "violet" }) {
@@ -167,14 +169,21 @@ export function LProgress({ value, tone = "violet" }) {
     <div className="l-progress">
       <span className={`l-progress-${tone}`} style={{ width: `${value}%` }} />
     </div>
-  )
+  );
 }
 
-export function LeaderModal({ title, subtitle, close, children, footer }) {
+export function LeaderModal({
+  title,
+  subtitle,
+  close,
+  children,
+  footer,
+  wide,
+}) {
   return (
     <div className="l-modal-backdrop" onMouseDown={close}>
       <section
-        className="l-modal"
+        className={`l-modal ${wide ? "wide" : ""}`}
         onMouseDown={(event) => event.stopPropagation()}
       >
         <header>
@@ -190,7 +199,7 @@ export function LeaderModal({ title, subtitle, close, children, footer }) {
         {footer && <footer>{footer}</footer>}
       </section>
     </div>
-  )
+  );
 }
 
 export function LField({ label, value, onChange, placeholder, type = "text" }) {
@@ -204,7 +213,7 @@ export function LField({ label, value, onChange, placeholder, type = "text" }) {
         placeholder={placeholder}
       />
     </label>
-  )
+  );
 }
 
 export function LSelect({ label, value, onChange, children }) {
@@ -215,7 +224,7 @@ export function LSelect({ label, value, onChange, children }) {
         {children}
       </select>
     </label>
-  )
+  );
 }
 
 export function PageTitle({ eyebrow, title, description, children }) {
@@ -228,7 +237,7 @@ export function PageTitle({ eyebrow, title, description, children }) {
       </div>
       {children && <aside>{children}</aside>}
     </header>
-  )
+  );
 }
 
 export function Stat({ icon, label, value, meta, tone = "violet" }) {
@@ -243,5 +252,5 @@ export function Stat({ icon, label, value, meta, tone = "violet" }) {
         <p>{meta}</p>
       </div>
     </article>
-  )
+  );
 }

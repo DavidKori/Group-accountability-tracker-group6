@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Badge,
   Button,
@@ -10,26 +10,135 @@ import {
 import { useUser } from "../context/userContext.jsx";
 import { useTask } from "../context/taskContext.jsx";
 import { useAssessment } from "../context/assesmentContext.jsx";
+import api from "../api/axios.js";
+
+const initials = (name) =>
+  name
+    ? name
+        .split(" ")
+        .map((p) => p[0])
+        .join("")
+        .slice(0, 2)
+        .toUpperCase()
+    : "??";
+
+const groupProgress = (group) => {
+  const subtasks = Array.isArray(group.subtasks) ? group.subtasks : [];
+  if (!subtasks.length) return 0;
+  const done = subtasks.filter((s) => s.status === "done").length;
+  return Math.round((done / subtasks.length) * 100);
+};
+
+const groupStatus = (group) => {
+  if (group.flagged) return "Needs review";
+  const p = groupProgress(group);
+  if (p < 30) return "At risk";
+  if (p < 70) return "In progress";
+  return "On track";
+};
+
+const statusTone = (status) =>
+  status === "At risk" ? "rose" : status === "Needs review" ? "amber" : "blue";
+
+const formatDue = (group) => {
+  const raw = group.due ?? group.project?.deadline ?? null;
+  if (!raw) return { day: "—", month: "" };
+  const date = new Date(raw);
+  if (Number.isNaN(date.getTime())) {
+    const parts = String(raw).split(" ");
+    return { day: parts[0] ?? "—", month: parts[1] ?? "" };
+  }
+  return {
+    day: date.toLocaleDateString("en-US", { day: "numeric" }),
+    month: date.toLocaleDateString("en-US", { month: "short" }),
+  };
+};
+
+const unwrap = (data, key) => {
+  const value = Array.isArray(data)
+    ? data
+    : (data?.[key] ?? data?.data ?? data?.items);
+  return Array.isArray(value) ? value : [];
+};
 
 export default function Portfolio({ groups, setActive, open, exportReport }) {
   const { students, leaders } = useUser();
   const { tasks } = useTask();
   const { assessments, answers, fetchAssessments } = useAssessment();
 
+  // Final submissions fetched locally — lecturer only
+  const [finalSubmissions, setFinalSubmissions] = useState([]);
+  const [loadingSubmissions, setLoadingSubmissions] = useState(false);
+
   useEffect(() => {
     fetchAssessments?.();
   }, [fetchAssessments]);
 
-  const groupsList = Array.isArray(groups) ? groups : [];
+  // Load the lecturer's final submissions on mount + after any change
+  useEffect(() => {
+    let cancelled = false;
+    setLoadingSubmissions(true);
+    api
+      .get("/final-submissions")
+      .then((response) => {
+        if (!cancelled) {
+          setFinalSubmissions(unwrap(response.data, "submissions"));
+        }
+      })
+      .catch((err) => {
+        console.error("final submissions:", err);
+        if (!cancelled) setFinalSubmissions([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingSubmissions(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const groupsList = useMemo(
+    () =>
+      Array.isArray(groups) ? groups.filter((g) => g.active !== false) : [],
+    [groups],
+  );
   const tasksList = Array.isArray(tasks) ? tasks : [];
   const assessmentsList = Array.isArray(assessments) ? assessments : [];
   const answersList = Array.isArray(answers) ? answers : [];
 
-  // Ready to assess = submitted answers that haven't been graded yet
-  const ready = answersList.filter(
-    (a) => a.status === "submitted" && !a.assessedAt,
+  // Primary queue: final submissions awaiting grading
+  const readySubmissions = useMemo(
+    () => finalSubmissions.filter((s) => s.status === "submitted"),
+    [finalSubmissions],
   );
 
+  // Secondary: assessment answers not yet graded (kept for the compact card)
+  const readyAnswers = useMemo(
+    () => answersList.filter((a) => a.status === "submitted" && !a.assessedAt),
+    [answersList],
+  );
+
+  // Aggregate stats across all groups
+  const aggregate = useMemo(() => {
+    let totalSubtasks = 0;
+    let doneSubtasks = 0;
+    for (const g of groupsList) {
+      const subtasks = Array.isArray(g.subtasks) ? g.subtasks : [];
+      totalSubtasks += subtasks.length;
+      doneSubtasks += subtasks.filter((s) => s.status === "done").length;
+    }
+    return {
+      totalSubtasks,
+      doneSubtasks,
+      overallProgress: totalSubtasks
+        ? Math.round((doneSubtasks / totalSubtasks) * 100)
+        : 0,
+    };
+  }, [groupsList]);
+
+  const flaggedCount = groupsList.filter((g) => g.flagged).length;
+
+  // Resolve helpers for the assessment answer row (kept)
   const assessmentFor = (answer) =>
     assessmentsList.find(
       (a) =>
@@ -58,16 +167,28 @@ export default function Portfolio({ groups, setActive, open, exportReport }) {
     if (group.leader && typeof group.leader === "object") {
       return group.leader.name ?? "—";
     }
-    const leader = students?.find(
+    const leader = (students || []).find(
       (s) => String(s._id) === String(group.leader),
     );
     return leader?.name ?? "—";
   };
 
-  const dueParts = (group) => {
-    const raw = group.due ?? group.deadline ?? "";
-    const parts = String(raw).split(" ");
-    return { day: parts[0] || "—", month: parts[1] || "" };
+  // For final submission rows
+  const submissionGroupName = (submission) => {
+    if (submission.group && typeof submission.group === "object") {
+      return submission.group.name ?? "Group";
+    }
+    const group = groupsList.find(
+      (g) => String(g._id) === String(submission.group),
+    );
+    return group?.name ?? "Group";
+  };
+
+  const submissionLeaderName = (submission) => {
+    if (submission.leader && typeof submission.leader === "object") {
+      return submission.leader.name ?? "Leader";
+    }
+    return "Leader";
   };
 
   const visibleGroups = groupsList.slice(0, 4);
@@ -77,9 +198,9 @@ export default function Portfolio({ groups, setActive, open, exportReport }) {
       <PageTitle
         eyebrow="LECTURER DASHBOARD"
         title="Group work oversight"
-        description="A focused view of progress, assessment readiness, and groups that need your attention."
+        description="A focused view of progress, final submissions, and groups that need your attention."
       >
-        <Button kind="secondary" onClick={() => exportReport()}>
+        <Button kind="secondary" onClick={() => exportReport?.()}>
           <Icon name="download" /> Export summary
         </Button>
         <Button onClick={() => open("task")}>
@@ -92,13 +213,21 @@ export default function Portfolio({ groups, setActive, open, exportReport }) {
           icon="users"
           label="Active groups"
           value={groupsList.length}
-          meta={`Across ${tasksList.length} task${tasksList.length === 1 ? "" : "s"}`}
+          meta={`${aggregate.totalSubtasks} subtask${
+            aggregate.totalSubtasks === 1 ? "" : "s"
+          } tracked`}
         />
         <Stat
           icon="file"
           label="Ready to assess"
-          value={ready.length}
-          meta={`${ready.length} awaiting review`}
+          value={readySubmissions.length}
+          meta={
+            readySubmissions.length > 0
+              ? `${readySubmissions.length} final submission${
+                  readySubmissions.length === 1 ? "" : "s"
+                }`
+              : "Nothing pending"
+          }
         />
         <Stat
           icon="check"
@@ -109,8 +238,10 @@ export default function Portfolio({ groups, setActive, open, exportReport }) {
         <Stat
           icon="alert"
           label="Needs attention"
-          value={groupsList.filter((g) => g.flagged).length}
-          meta="Contribution or progress flags"
+          value={flaggedCount}
+          meta={
+            flaggedCount > 0 ? "Flagged for follow-up" : "All groups on track"
+          }
         />
       </div>
 
@@ -127,40 +258,34 @@ export default function Portfolio({ groups, setActive, open, exportReport }) {
           </div>
           <div className="t-group-list">
             {visibleGroups.length === 0 && (
-              <p className="t-empty-copy">No groups yet.</p>
+              <p className="t-empty-copy">
+                No groups yet. Create one from a main task.
+              </p>
             )}
-            {visibleGroups.map((group) => (
-              <button
-                key={group._id}
-                onClick={() => open("groupDetail", group)}
-              >
-                <span className="t-group-mark">
-                  {(group.name ?? "??").slice(0, 2).toUpperCase()}
-                </span>
-                <div>
-                  <b>{group.name ?? "Untitled group"}</b>
-                  <small>
-                    {group.code ?? "—"} · Led by {leaderNameFor(group)}
-                  </small>
-                </div>
-                <span className="t-inline-progress">
-                  <Progress value={group.progress ?? 0} />
-                  <small>{group.progress ?? 0}%</small>
-                </span>
-                <Badge
-                  tone={
-                    group.status === "At risk"
-                      ? "rose"
-                      : group.status === "Needs review"
-                        ? "amber"
-                        : "blue"
-                  }
+            {visibleGroups.map((group) => {
+              const progress = groupProgress(group);
+              const status = groupStatus(group);
+              return (
+                <button
+                  key={group._id}
+                  onClick={() => open("groupDetail", group)}
                 >
-                  {group.status ?? "On track"}
-                </Badge>
-                <Icon name="arrow" size={15} />
-              </button>
-            ))}
+                  <span className="t-group-mark">{initials(group.name)}</span>
+                  <div>
+                    <b>{group.name ?? "Untitled group"}</b>
+                    <small>
+                      {group.code ?? "—"} · Led by {leaderNameFor(group)}
+                    </small>
+                  </div>
+                  <span className="t-inline-progress">
+                    <Progress value={progress} />
+                    <small>{progress}%</small>
+                  </span>
+                  <Badge tone={statusTone(status)}>{status}</Badge>
+                  <Icon name="arrow" size={15} />
+                </button>
+              );
+            })}
           </div>
         </section>
 
@@ -168,28 +293,34 @@ export default function Portfolio({ groups, setActive, open, exportReport }) {
           <div className="t-card-head">
             <div>
               <h2>Submission queue</h2>
-              <p>Submitted work awaiting a decision</p>
+              <p>Final submissions awaiting grading</p>
             </div>
-            <Badge>{ready.length} READY</Badge>
+            <Badge>{readySubmissions.length} READY</Badge>
           </div>
           <div className="t-queue">
-            {ready.length === 0 && (
-              <p className="t-empty-copy">No submissions awaiting review.</p>
+            {loadingSubmissions && finalSubmissions.length === 0 && (
+              <p className="t-empty-copy">Loading submissions…</p>
             )}
-            {ready.slice(0, 5).map((answer) => (
+            {!loadingSubmissions && readySubmissions.length === 0 && (
+              <p className="t-empty-copy">
+                No final submissions awaiting grading.
+              </p>
+            )}
+            {readySubmissions.slice(0, 5).map((submission) => (
               <button
-                key={answer._id}
-                onClick={() => open("submission", answer)}
+                key={submission._id}
+                onClick={() => open("finalSubmission", submission)}
               >
                 <span>
                   <Icon name="file" />
                 </span>
                 <div>
-                  <b>{groupNameFor(answer)}</b>
+                  <b>{submissionGroupName(submission)}</b>
                   <small>
-                    {taskTitleFor(answer)} ·{" "}
-                    {answer.submittedAt
-                      ? new Date(answer.submittedAt).toLocaleDateString()
+                    {submission.title ?? "Final submission"} ·{" "}
+                    {submissionLeaderName(submission)} ·{" "}
+                    {submission.submittedAt
+                      ? new Date(submission.submittedAt).toLocaleDateString()
                       : "—"}
                   </small>
                 </div>
@@ -197,6 +328,50 @@ export default function Portfolio({ groups, setActive, open, exportReport }) {
               </button>
             ))}
           </div>
+
+          {readyAnswers.length > 0 && (
+            <div
+              className="t-queue"
+              style={{
+                padding: "10px 14px",
+                borderTop: "1px solid #edf0f4",
+                background: "#fafbfd",
+              }}
+            >
+              <small
+                style={{
+                  color: "#6d7886",
+                  fontSize: 11,
+                  display: "block",
+                  marginBottom: 6,
+                }}
+              >
+                Assessment answers pending ({readyAnswers.length})
+              </small>
+              {readyAnswers.slice(0, 3).map((answer) => (
+                <button
+                  key={answer._id}
+                  onClick={() => open("submission", answer)}
+                  style={{ paddingLeft: 0, paddingRight: 0 }}
+                >
+                  <span>
+                    <Icon name="edit" />
+                  </span>
+                  <div>
+                    <b>{groupNameFor(answer)}</b>
+                    <small>
+                      {taskTitleFor(answer)} ·{" "}
+                      {answer.submittedAt
+                        ? new Date(answer.submittedAt).toLocaleDateString()
+                        : "—"}
+                    </small>
+                  </div>
+                  <Icon name="arrow" size={15} />
+                </button>
+              ))}
+            </div>
+          )}
+
           <button
             className="t-card-link"
             onClick={() => setActive("Submissions")}
@@ -211,10 +386,10 @@ export default function Portfolio({ groups, setActive, open, exportReport }) {
           <div className="t-card-head">
             <div>
               <h2>Requires attention</h2>
-              <p>Signals based on contribution and progress data</p>
+              <p>Groups flagged for follow-up</p>
             </div>
           </div>
-          {groupsList.filter((g) => g.flagged).length === 0 && (
+          {flaggedCount === 0 && (
             <p className="t-empty-copy">Nothing flagged.</p>
           )}
           {groupsList
@@ -230,9 +405,9 @@ export default function Portfolio({ groups, setActive, open, exportReport }) {
                 <div>
                   <b>{group.name ?? "Untitled group"}</b>
                   <p>
-                    {group.status === "At risk"
+                    {groupProgress(group) < 30
                       ? "Progress is below the expected trajectory and the deadline is approaching."
-                      : "Uneven contribution pattern detected across group members."}
+                      : "Flagged for review — check contribution balance."}
                   </p>
                 </div>
                 <Badge tone="rose">REVIEW</Badge>
@@ -251,10 +426,7 @@ export default function Portfolio({ groups, setActive, open, exportReport }) {
             <p className="t-empty-copy">No upcoming deadlines.</p>
           )}
           {visibleGroups.map((group, index) => {
-            const { day, month } = dueParts(group);
-            const taskForGroup = tasksList.find(
-              (t) => String(t._id) === String(group.task?._id ?? group.task),
-            );
+            const { day, month } = formatDue(group);
             return (
               <div key={group._id}>
                 <span>
@@ -262,7 +434,7 @@ export default function Portfolio({ groups, setActive, open, exportReport }) {
                   <small>{month}</small>
                 </span>
                 <div>
-                  <b>{taskForGroup?.title ?? group.task?.title ?? "—"}</b>
+                  <b>{group.task ?? group.name ?? "—"}</b>
                   <small>{group.code ?? "—"}</small>
                 </div>
                 {index < 2 && <i />}

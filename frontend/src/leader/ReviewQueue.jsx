@@ -4,11 +4,9 @@ import {
   LBadge,
   LButton,
   LIcon,
-  LProgress,
-  LSelect,
   PageTitle,
-  Stat,
 } from "../components/LeaderUI.jsx";
+import api from "../api/axios.js";
 
 const initialsOf = (name) =>
   name
@@ -38,105 +36,161 @@ const timeAgo = (value) => {
   return date.toLocaleDateString();
 };
 
-// Backend answer status -> label used by this page.
-const reviewStatus = (answer) => {
-  const raw = String(answer.status ?? "").toLowerCase();
-  if (raw === "changes_requested" || raw === "revision")
-    return "Revision required";
-  if (raw === "assessed" || raw === "accepted" || answer.assessedAt)
-    return "Accepted";
-  return "Pending";
-};
+const reviewStatusOf = (subtask) =>
+  subtask.status === "done"
+    ? "Accepted"
+    : subtask.status === "todo" || subtask.status === "in-progress"
+      ? "In progress"
+      : "Pending";
 
-const fileName = (file) =>
-  typeof file === "string"
-    ? file
-    : (file?.originalName ?? file?.name ?? file?.filename ?? "file");
-
-// Convert a backend assessment answer into the shape this page renders.
-const normalizeReview = (answer) => {
-  const member = answer.user?.name ?? answer.member ?? "Unknown member";
-  const title =
-    answer.assessment?.title ??
-    answer.title ??
-    answer.task?.title ??
-    "Submission";
+const normalizeSubtask = (subtask) => {
+  const member = subtask.assignee?.name ?? subtask.assigneeName ?? "Unassigned";
   return {
-    ...answer,
-    id: answer._id ?? answer.id,
-    title,
+    ...subtask,
+    id: subtask._id,
+    title: subtask.title ?? "Untitled task",
     member,
     initials: initialsOf(member),
-    task: title,
-    submitted: timeAgo(answer.submittedAt ?? answer.createdAt),
-    files: (answer.files ?? answer.attachments ?? []).map(fileName),
-    note: answer.note ?? answer.text ?? answer.comment ?? "No submission note.",
-    status: reviewStatus(answer),
-    version: answer.version ?? answer.attempt ?? 1,
+    submitted: timeAgo(subtask.updatedAt ?? subtask.createdAt),
+    note:
+      subtask.description ??
+      (subtask.content
+        ? String(subtask.content)
+            .replace(/<[^>]*>/g, "")
+            .slice(0, 240)
+        : "No submission note."),
+    status: reviewStatusOf(subtask),
+    priority: subtask.priority ?? "medium",
+    dueDate: subtask.dueDate,
+    completedAt: subtask.completedAt,
+    rawStatus: subtask.status,
   };
 };
 
-export default function ReviewsPage({ reviews: rawReviews, openModal }) {
+const errorText = (err, fallback) =>
+  err?.response?.data?.message ?? err?.message ?? fallback;
+
+export default function ReviewsPage({
+  groupId,
+  reviews: rawReviews,
+  openModal,
+  onRefresh,
+  notify,
+}) {
   const [filter, setFilter] = useState("Pending");
+  const [busyId, setBusyId] = useState(null);
+  const [error, setError] = useState("");
+  const [refreshing, setRefreshing] = useState(false);
+
   const reviews = useMemo(
-    () => (Array.isArray(rawReviews) ? rawReviews : []).map(normalizeReview),
+    () =>
+      (Array.isArray(rawReviews) ? rawReviews : [])
+        .map(normalizeSubtask)
+        .sort(
+          (a, b) => new Date(b.updatedAt ?? 0) - new Date(a.updatedAt ?? 0),
+        ),
     [rawReviews],
   );
-  const shown =
-    filter === "All"
-      ? reviews
-      : reviews.filter((review) => review.status === filter);
+
+  const counts = useMemo(() => {
+    const pending = reviews.filter((r) => r.status === "Pending").length;
+    const accepted = reviews.filter((r) => r.status === "Accepted").length;
+    const inProgress = reviews.filter((r) => r.status === "In progress").length;
+    return { pending, accepted, inProgress };
+  }, [reviews]);
+
+  const shown = useMemo(
+    () =>
+      filter === "All"
+        ? reviews
+        : reviews.filter((review) => review.status === filter),
+    [reviews, filter],
+  );
+
+  const refreshQueue = async () => {
+    if (!onRefresh) return;
+    setRefreshing(true);
+    setError("");
+    try {
+      await onRefresh();
+    } catch (err) {
+      setError(errorText(err, "Failed to refresh the review queue"));
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const approve = async (subtask) => {
+    if (busyId) return;
+    setBusyId(subtask.id);
+    setError("");
+    try {
+      await api.put(`/subtasks/${subtask.id}`, { status: "done" });
+      notify?.(`Approved "${subtask.title}"`);
+      await refreshQueue();
+    } catch (err) {
+      setError(errorText(err, "Failed to approve"));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const requestChanges = async (subtask) => {
+    if (busyId) return;
+    setBusyId(subtask.id);
+    setError("");
+    try {
+      await api.put(`/subtasks/${subtask.id}`, {
+        status: "in-progress",
+      });
+      notify?.(`Sent "${subtask.title}" back for revision`);
+      await refreshQueue();
+    } catch (err) {
+      setError(errorText(err, "Failed to request changes"));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   return (
     <>
       <PageTitle
         eyebrow="QUALITY CONTROL"
         title="Review queue"
-        description="Inspect evidence, give useful feedback, and approve work before lecturer submission."
+        description="Inspect submitted work, give useful feedback, and approve before lecturer submission."
       >
-        <LButton kind="secondary">
-          <LIcon name="history" /> Review history
+        <LButton
+          kind="secondary"
+          onClick={refreshQueue}
+          disabled={refreshing || !onRefresh}
+        >
+          <LIcon name="history" />{" "}
+          {refreshing ? "Refreshing…" : "Refresh queue"}
         </LButton>
       </PageTitle>
+
+      {error && <p className="form-error">{error}</p>}
+
       <div className="l-review-stats">
         {[
-          [
-            "Pending",
-            reviews.filter((item) => item.status === "Pending").length,
-            "amber",
-          ],
-          [
-            "Accepted",
-            reviews.filter((item) => item.status === "Accepted").length,
-            "green",
-          ],
-          [
-            "Revision required",
-            reviews.filter((item) => item.status === "Revision required")
-              .length,
-            "rose",
-          ],
-        ].map(([label, value, tone]) => (
+          ["Pending", counts.pending, "amber", "eye"],
+          ["Accepted", counts.accepted, "green", "check"],
+          ["In progress", counts.inProgress, "violet", "edit"],
+        ].map(([label, value, tone, icon]) => (
           <button
             key={label}
             className={filter === label ? "active" : ""}
             onClick={() => setFilter(label)}
           >
             <span className={`tone-${tone}`}>
-              <LIcon
-                name={
-                  label === "Pending"
-                    ? "eye"
-                    : label === "Accepted"
-                      ? "check"
-                      : "edit"
-                }
-              />
+              <LIcon name={icon} />
             </span>
             <b>{value}</b>
             <small>{label}</small>
           </button>
         ))}
       </div>
+
       <section className="l-card">
         <div className="l-toolbar">
           <div className="l-filter-tabs">
@@ -152,55 +206,111 @@ export default function ReviewsPage({ reviews: rawReviews, openModal }) {
             >
               Pending review
             </button>
+            <button
+              className={filter === "Accepted" ? "active" : ""}
+              onClick={() => setFilter("Accepted")}
+            >
+              Accepted
+            </button>
           </div>
-          <button>
-            <LIcon name="filter" size={16} /> Sort: Newest
+          <button onClick={refreshQueue} disabled={!onRefresh}>
+            <LIcon name="history" size={16} />{" "}
+            {refreshing ? "Refreshing…" : "Newest first"}
           </button>
         </div>
+
         <div className="l-submission-list">
-          {shown.map((review) => (
-            <article key={review.id}>
-              <span className="l-file-icon">
-                <LIcon name="file" />
-              </span>
-              <div className="l-submission-main">
-                <div>
-                  <LBadge
-                    tone={
-                      review.status === "Accepted"
-                        ? "green"
-                        : review.status === "Revision required"
-                          ? "rose"
-                          : "amber"
-                    }
-                  >
-                    {review.status}
-                  </LBadge>
-                  <small>VERSION {review.version}</small>
+          {shown.length === 0 && (
+            <p className="l-empty-copy" style={{ padding: 18 }}>
+              {filter === "All"
+                ? "No submissions yet."
+                : `No submissions in "${filter}".`}
+            </p>
+          )}
+
+          {shown.map((review) => {
+            const busy = busyId === review.id;
+            const canReview = review.status === "Pending";
+            return (
+              <article key={review.id}>
+                <span className="l-file-icon">
+                  <LIcon name="file" />
+                </span>
+
+                <div className="l-submission-main">
+                  <div>
+                    <LBadge
+                      tone={
+                        review.status === "Accepted"
+                          ? "green"
+                          : review.status === "In progress"
+                            ? "blue"
+                            : "amber"
+                      }
+                    >
+                      {review.status}
+                    </LBadge>
+                    <small>{review.priority?.toUpperCase()} PRIORITY</small>
+                  </div>
+                  <h2>{review.title}</h2>
+                  <p>{review.note}</p>
+                  <footer>
+                    <span>
+                      <LAvatar initials={review.initials} />
+                      {review.member}
+                    </span>
+                    <span>
+                      <LIcon name="calendar" size={14} />
+                      {review.submitted}
+                    </span>
+                    {review.dueDate && (
+                      <span>
+                        <LIcon name="clock" size={14} />
+                        Due {new Date(review.dueDate).toLocaleDateString()}
+                      </span>
+                    )}
+                  </footer>
                 </div>
-                <h2>{review.title}</h2>
-                <p>{review.note}</p>
-                <footer>
-                  <span>
-                    <LAvatar initials={review.initials} />
-                    {review.member}
-                  </span>
-                  <span>
-                    <LIcon name="calendar" size={14} />
-                    {review.submitted}
-                  </span>
-                  <span>
-                    <LIcon name="file" size={14} />
-                    {review.files.length} files
-                  </span>
-                </footer>
-              </div>
-              <LButton onClick={() => openModal("review", review)}>
-                {review.status === "Pending" ? "Review work" : "View decision"}{" "}
-                <LIcon name="arrow" />
-              </LButton>
-            </article>
-          ))}
+
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 6,
+                    minWidth: 160,
+                  }}
+                >
+                  {canReview ? (
+                    <>
+                      <LButton onClick={() => approve(review)} disabled={busy}>
+                        <LIcon name="check" /> {busy ? "Approving…" : "Approve"}
+                      </LButton>
+                      <LButton
+                        kind="secondary"
+                        onClick={() => requestChanges(review)}
+                        disabled={busy}
+                      >
+                        <LIcon name="edit" /> Request changes
+                      </LButton>
+                    </>
+                  ) : (
+                    <LButton
+                      kind="secondary"
+                      onClick={() => openModal("review", review)}
+                    >
+                      View decision <LIcon name="arrow" />
+                    </LButton>
+                  )}
+                  <LButton
+                    kind="secondary"
+                    onClick={() => openModal("review", review)}
+                  >
+                    Open details
+                  </LButton>
+                </div>
+              </article>
+            );
+          })}
         </div>
       </section>
     </>

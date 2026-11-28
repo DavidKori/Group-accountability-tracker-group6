@@ -29,8 +29,11 @@ import {
   useNavigate,
   useLocation,
 } from "react-router-dom";
+import LeaderSettings from "./Settings.jsx";
+import LeaderNotifications from "./Notifications.jsx";
+import { useNotification } from "../context/notificationContext.jsx";
+import FinalSubmissionPage from "./FinalSubmission.jsx";
 
-// Accepts [..], { key: [..] } or { data: [..] } and always returns an array.
 const unwrap = (data, key) => {
   const value = Array.isArray(data)
     ? data
@@ -47,42 +50,54 @@ export default function LeaderWorkspace({ logout }) {
   const [alerts, setAlerts] = useState(0);
   const [memberships, setMemberships] = useState([]);
   const [selectedGroupId, setSelectedGroupId] = useState(null);
+  const [activeGroup, setActiveGroup] = useState(null);
+  const [groupLoading, setGroupLoading] = useState(false);
 
   const { tasks, setTasks } = useTask();
-  const { user, students, setUsers, setStudents, setLeaders } = useUser();
+  const { user, students, setUsers, setStudents } = useUser();
   const { groups, setGroups } = useGroup();
   const { answers, setAnswers } = useAssessment();
+  const { unreadCount, fetchUnreadCount } = useNotification();
 
-  // ---- Loaders (the contexts only hold state; they expose no fetchers
-  // for groups/tasks, so the workspace loads them from the real routes) ----
-  const refreshGroups = async () => {
+  // In the mount effect:
+  useEffect(() => {
+    fetchUnreadCount?.();
+  }, [fetchUnreadCount]);
+  // ── Loaders ────────────────────────────────────────────────────────
+  const refreshGroups = useCallback(async () => {
     try {
-      const data = await api.get("/groups");
-      //console.log("students", data);
-      setGroups(unwrap(data, "groups"));
+      const response = await api.get("/groups");
+      setGroups(unwrap(response.data, "groups"));
     } catch (err) {
-      //console.error("groups:", err);
+      console.error("groups:", err);
     }
-  };
-  //console.log("groups", groups);
-  // Full detail (project, members, subtasks) of one group, merged into state.
+  }, [setGroups]);
+
   const refreshSelectedGroup = useCallback(
     async (id) => {
-      if (!id) return;
+      if (!id) {
+        setActiveGroup(null);
+        return;
+      }
+      setGroupLoading(true);
       try {
         const { data } = await api.get(`/groups/${id}`);
         const group = data?.group ?? data?.data ?? data;
-        if (!group?._id) return;
-        setGroups((current) => {
-          const list = Array.isArray(current) ? current : [];
-          return list.some((g) => String(g._id) === String(group._id))
-            ? list.map((g) =>
-                String(g._id) === String(group._id) ? { ...g, ...group } : g,
-              )
-            : [...list, group];
-        });
+        if (group?._id) {
+          setActiveGroup(group);
+          setGroups((current) => {
+            const list = Array.isArray(current) ? current : [];
+            return list.some((g) => String(g._id) === String(group._id))
+              ? list.map((g) =>
+                  String(g._id) === String(group._id) ? { ...g, ...group } : g,
+                )
+              : [...list, group];
+          });
+        }
       } catch (err) {
-        //console.error("group detail:", err);
+        console.error("group detail:", err);
+      } finally {
+        setGroupLoading(false);
       }
     },
     [setGroups],
@@ -93,11 +108,10 @@ export default function LeaderWorkspace({ logout }) {
       const { data } = await api.get("/tasks");
       setTasks(unwrap(data, "tasks"));
     } catch (err) {
-      //console.error("tasks:", err);
+      console.error("tasks:", err);
     }
   }, [setTasks]);
 
-  // Assessments -> answers of every assessment, flattened into one list.
   const refreshAnswers = useCallback(async () => {
     try {
       const { data } = await api.get("/assessments");
@@ -120,7 +134,7 @@ export default function LeaderWorkspace({ logout }) {
       );
       setAnswers(lists.flat());
     } catch (err) {
-      //console.error("answers:", err);
+      console.error("answers:", err);
     }
   }, [setAnswers]);
 
@@ -129,28 +143,34 @@ export default function LeaderWorkspace({ logout }) {
     [refreshGroups, refreshSelectedGroup, selectedGroupId],
   );
 
+  // ── Routes ─────────────────────────────────────────────────────────
   const routes = {
     "Command center": "/leader",
     "Project tasks": "/leader/tasks",
     "Team members": "/leader/team",
     "Review queue": "/leader/reviews",
+    "Final submission": "/leader/submission",
     Reports: "/leader/reports",
     "Project settings": "/leader/settings",
+    "My settings": "/leader/settings/profile",
     Projects: "/leader/projects",
     Notifications: "/leader/notifications",
   };
-
   const active =
-    Object.entries(routes).find(
-      ([, path]) =>
-        location.pathname === path || location.pathname.startsWith(path + "/"),
-    )?.[0] ?? "Command center";
+    Object.entries(routes)
+      .filter(
+        ([, path]) =>
+          location.pathname === path ||
+          location.pathname.startsWith(path + "/"),
+      )
+      .sort((a, b) => b[1].length - a[1].length)[0]?.[0] ?? "Command center";
 
   const pathParts = location.pathname.split("/").filter(Boolean);
   const modal = pathParts[0] === "leader" && pathParts[2] ? pathParts[2] : null;
   const selectedId = pathParts[3] ?? null;
+  const [submissionAlert, setSubmissionAlert] = useState(0);
 
-  // Fetch memberships once on mount; default to the first led group.
+  // ── Fetch memberships once ─────────────────────────────────────────
   useEffect(() => {
     let cancelled = false;
     api
@@ -166,9 +186,7 @@ export default function LeaderWorkspace({ logout }) {
           setSelectedGroupId(preferred.groupId);
         }
       })
-      .catch((err) => {
-        //console.error("memberships:", err)
-      });
+      .catch((err) => console.error("memberships:", err));
     return () => {
       cancelled = true;
     };
@@ -179,36 +197,28 @@ export default function LeaderWorkspace({ logout }) {
     refreshGroups();
     refreshTasks();
     refreshAnswers();
-  }, [refreshTasks, refreshAnswers]);
+  }, [refreshGroups, refreshTasks, refreshAnswers]);
 
-  // Load the user list once so group members given as ids can be resolved.
   useEffect(() => {
-    //console.log("students", students);
     if (students?.length) return;
     api
       .get("/users")
       .then(({ data }) => {
         const list = unwrap(data, "users");
-        //console.log("users", list);
         setUsers?.(list);
-        //console.log("user_s", users);
         setStudents?.(
           list.filter((u) => !["admin", "lecturer"].includes(u.role)),
         );
       })
-      .catch((err) => {
-        // console.error("users:", err)
-      });
+      .catch((err) => console.error("users:", err));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Whenever the selected project/group changes, pull its full detail.
   useEffect(() => {
     refreshSelectedGroup(selectedGroupId);
   }, [selectedGroupId, refreshSelectedGroup]);
 
-  // If /users/me/memberships is empty or fails, build the list from the
-  // groups the backend already returned so the Projects page never shows empty.
+  // ── Fallback memberships ───────────────────────────────────────────
   const allMemberships = useMemo(() => {
     if (memberships.length) return memberships;
     const uid = String(user?._id ?? "");
@@ -231,7 +241,6 @@ export default function LeaderWorkspace({ logout }) {
       }));
   }, [memberships, groups, user?._id]);
 
-  // Default selection when only the fallback list is available.
   useEffect(() => {
     if (selectedGroupId || !allMemberships.length) return;
     const preferred =
@@ -239,7 +248,6 @@ export default function LeaderWorkspace({ logout }) {
     setSelectedGroupId(preferred.groupId);
   }, [allMemberships, selectedGroupId]);
 
-  // Current membership (used for the sidebar label when group.project is not populated)
   const currentMembership = useMemo(
     () =>
       allMemberships.find(
@@ -248,18 +256,16 @@ export default function LeaderWorkspace({ logout }) {
     [allMemberships, selectedGroupId],
   );
 
-  // Resolve the selected group from the fetched groups array
+  // ── Active group and derived data ──────────────────────────────────
   const myGroup = useMemo(() => {
-    if (!groups) return null;
-    if (selectedGroupId) {
-      return (
-        groups.find((g) => String(g._id) === String(selectedGroupId)) ?? null
-      );
-    }
-    return null;
-  }, [groups, selectedGroupId]);
+    if (activeGroup?._id) return activeGroup;
+    if (!selectedGroupId) return null;
+    return (
+      (groups ?? []).find((g) => String(g._id) === String(selectedGroupId)) ??
+      null
+    );
+  }, [activeGroup, groups, selectedGroupId]);
 
-  // Members for the selected group
   const members = useMemo(() => {
     const ids = myGroup?.groupMembers ?? [];
     return ids
@@ -272,17 +278,33 @@ export default function LeaderWorkspace({ logout }) {
       })
       .filter(Boolean);
   }, [myGroup, students]);
+  const firstName = (user?.name ?? "").split(" ")[0] || "there";
 
-  // Group subtasks (embedded on group)
+  const hour = new Date().getHours();
+  const greeting =
+    hour < 12
+      ? "Good morning"
+      : hour < 17
+        ? "Good afternoon"
+        : hour < 21
+          ? "Good evening"
+          : "Good night";
+
+  const todayLabel = new Date().toLocaleDateString("en-GB", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  });
   const groupSubtasks = useMemo(
     () => (Array.isArray(myGroup?.subtasks) ? myGroup.subtasks : []),
     [myGroup],
   );
 
-  // Group-level tasks (from the Task collection, filtered by group)
   const groupTasks = useMemo(() => {
-    // Subtasks embedded on the group are the leader's task list.
-    if (Array.isArray(myGroup?.subtasks)) return myGroup.subtasks;
+    if (Array.isArray(myGroup?.subtasks) && myGroup.subtasks.length > 0) {
+      return myGroup.subtasks;
+    }
     const all = Array.isArray(tasks) ? tasks : [];
     if (!myGroup?._id) return [];
     return all.filter(
@@ -302,7 +324,6 @@ export default function LeaderWorkspace({ logout }) {
     );
   }, [answers, members]);
 
-  // Every answer from this group's members, pending or already decided.
   const groupAnswers = useMemo(() => {
     const memberIds = members.map((m) => String(m._id));
     return (answers || []).filter(
@@ -312,11 +333,14 @@ export default function LeaderWorkspace({ logout }) {
     );
   }, [answers, members]);
 
+  // ── Selected modal item ────────────────────────────────────────────
+
   const selected = useMemo(() => {
     if (!selectedId) return null;
     const pick = (arr) =>
       (arr || []).find((x) => String(x._id ?? x.id) === String(selectedId)) ??
       null;
+
     switch (modal) {
       case "task":
         return pick(groupTasks);
@@ -325,11 +349,31 @@ export default function LeaderWorkspace({ logout }) {
       case "remove":
         return pick(members);
       case "review":
-        return pick(groupAnswers);
+        return pick(groupSubtasks); // ← was groupAnswers
       default:
         return null;
     }
-  }, [modal, selectedId, groupTasks, members, groupAnswers]);
+  }, [modal, selectedId, groupTasks, members, groupSubtasks]);
+  // const selected = useMemo(() => {
+  //   if (!selectedId) return null;
+  //   const pick = (arr) =>
+  //     (arr || []).find(
+  //       (x) => String(x._id ?? x.id) === String(selectedId),
+  //     ) ?? null;
+
+  //   switch (modal) {
+  //     case "task":
+  //       return pick(groupTasks);
+  //     case "member":
+  //     case "reassign":
+  //     case "remove":
+  //       return pick(members);
+  //     case "review":
+  //       return pick(groupSubtasks); // ← was groupAnswers
+  //     default:
+  //       return null;
+  //   }
+  // }, [modal, selectedId, groupTasks, members, groupSubtasks]);
 
   const modalSection = {
     task: "Project tasks",
@@ -362,7 +406,6 @@ export default function LeaderWorkspace({ logout }) {
     navigate(base);
   };
 
-  // Project switcher handler — sets the active group + navigates home
   const switchGroup = (groupId) => {
     setSelectedGroupId(groupId);
     navigate("/leader");
@@ -381,6 +424,8 @@ export default function LeaderWorkspace({ logout }) {
     ["Project tasks", "tasks", groupTasks.length],
     ["Team members", "users", members.length],
     ["Review queue", "eye", pendingReviews.length],
+    ["Notifications", "bell", unreadCount],
+    ["Final submission", "send", submissionAlert],
     ["Reports", "chart"],
     ["Project settings", "settings"],
   ];
@@ -394,7 +439,26 @@ export default function LeaderWorkspace({ logout }) {
           .slice(0, 2)
           .toUpperCase()
       : "?";
-
+  useEffect(() => {
+    if (!selectedGroupId) {
+      setSubmissionAlert(0);
+      return;
+    }
+    api
+      .get(`/final-submissions?group=${selectedGroupId}`)
+      .then((response) => {
+        const list = Array.isArray(response.data)
+          ? response.data
+          : (response.data?.submissions ?? []);
+        const recent = list.sort(
+          (a, b) => new Date(b.submittedAt) - new Date(a.submittedAt),
+        )[0];
+        if (recent?.redoRequested) setSubmissionAlert(1);
+        else if (!recent && groupSubtasks.length > 0) setSubmissionAlert(0);
+        else setSubmissionAlert(0);
+      })
+      .catch(() => setSubmissionAlert(0));
+  }, [selectedGroupId, groupSubtasks.length]);
   return (
     <div className="leader-shell">
       <aside className={`leader-sidebar ${mobile ? "open" : ""}`}>
@@ -408,7 +472,6 @@ export default function LeaderWorkspace({ logout }) {
           </button>
         </div>
 
-        {/* CLICKABLE PROJECT SWITCHER */}
         <button
           type="button"
           className="leader-project"
@@ -420,9 +483,11 @@ export default function LeaderWorkspace({ logout }) {
         >
           <small>ACTIVE PROJECT</small>
           <b>
-            {myGroup?.name ??
-              currentMembership?.groupName ??
-              "Choose a project"}
+            {groupLoading
+              ? "Loading..."
+              : (myGroup?.name ??
+                currentMembership?.groupName ??
+                "Choose a project")}
           </b>
           <span>
             {myGroup?.project?.title ??
@@ -455,13 +520,46 @@ export default function LeaderWorkspace({ logout }) {
         </nav>
 
         <div className="leader-sidebar-bottom">
-          <div>
+          <button
+            type="button"
+            onClick={() => {
+              navigate("/leader/settings/profile");
+              setMobile(false);
+            }}
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 9,
+              background: "transparent",
+              border: 0,
+              color: "inherit",
+              padding: 0,
+              cursor: "pointer",
+              flex: 1,
+              minWidth: 0,
+              textAlign: "left",
+            }}
+            title="Open my settings"
+          >
             <LAvatar initials={initialsOf(user?.name)} />
-            <span>
-              <b>{user?.name ?? "—"}</b>
-              <small>Group leader</small>
+            <span
+              style={{ display: "flex", flexDirection: "column", minWidth: 0 }}
+            >
+              <b
+                style={{
+                  fontSize: 13,
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {user?.name ?? "—"}
+              </b>
+              <small style={{ color: "#9189a8", fontSize: 11 }}>
+                Group leader
+              </small>
             </span>
-          </div>
+          </button>
           <button onClick={logout} aria-label="Log out">
             <LIcon name="logout" />
           </button>
@@ -478,29 +576,39 @@ export default function LeaderWorkspace({ logout }) {
 
       <div className="leader-main">
         <header className="leader-topbar">
-          <button className="leader-menu" onClick={() => setMobile(true)}>
+          <button
+            className="leader-menu"
+            onClick={() => setMobile(true)}
+            aria-label="Open navigation"
+          >
             <LIcon name="menu" />
           </button>
-          <div className="leader-search">
-            <LIcon name="search" size={17} />
-            <input placeholder="Search this project..." />
+
+          <div className="leader-welcome">
+            <b>
+              {greeting}, {firstName}
+            </b>{" "}
+            <br />
+            <small>{todayLabel}</small>
           </div>
+
           <div className="leader-top-actions">
             <button
               onClick={() => {
-                setAlerts(0);
-                notify("All notifications marked as read");
+                navigate("/leader/notifications");
+                setMobile(false);
               }}
+              aria-label="Notifications"
             >
               <LIcon name="bell" />
-              {alerts > 0 && <i>{alerts}</i>}
+              {unreadCount > 0 && <i>{unreadCount}</i>}
             </button>
+
             <LButton kind="secondary" onClick={() => openModal("invite")}>
               <LIcon name="plus" /> Invite
             </LButton>
           </div>
         </header>
-
         <main className="leader-content">
           <Routes>
             <Route index element={<Navigate to="/leader" replace />} />
@@ -589,19 +697,40 @@ export default function LeaderWorkspace({ logout }) {
             <Route
               path="leader/reviews"
               element={
-                <ReviewsPage reviews={groupAnswers} openModal={openModal} />
+                <ReviewsPage
+                  groupId={selectedGroupId}
+                  reviews={groupSubtasks}
+                  answers={groupAnswers}
+                  openModal={openModal}
+                  onRefresh={reloadGroup}
+                  notify={notify}
+                />
               }
             />
             <Route
               path="leader/reviews/:modalName"
               element={
-                <ReviewsPage reviews={groupAnswers} openModal={openModal} />
+                <ReviewsPage
+                  groupId={selectedGroupId}
+                  reviews={groupSubtasks}
+                  answers={groupAnswers}
+                  openModal={openModal}
+                  onRefresh={reloadGroup}
+                  notify={notify}
+                />
               }
             />
             <Route
               path="leader/reviews/:modalName/:id"
               element={
-                <ReviewsPage reviews={groupAnswers} openModal={openModal} />
+                <ReviewsPage
+                  groupId={selectedGroupId}
+                  reviews={groupSubtasks}
+                  answers={groupAnswers}
+                  openModal={openModal}
+                  onRefresh={reloadGroup}
+                  notify={notify}
+                />
               }
             />
 
@@ -640,7 +769,6 @@ export default function LeaderWorkspace({ logout }) {
               }
             />
 
-            {/* NEW: Projects page */}
             <Route
               path="leader/projects"
               element={
@@ -654,10 +782,46 @@ export default function LeaderWorkspace({ logout }) {
                 />
               }
             />
-
+            <Route
+              path="leader/submission"
+              element={
+                <FinalSubmissionPage
+                  groupId={selectedGroupId}
+                  group={myGroup}
+                  notify={notify}
+                  onRefresh={reloadGroup}
+                />
+              }
+            />
+            <Route
+              path="leader/submission/:modalName"
+              element={
+                <FinalSubmissionPage
+                  groupId={selectedGroupId}
+                  group={myGroup}
+                  notify={notify}
+                  onRefresh={reloadGroup}
+                />
+              }
+            />
+            <Route
+              path="leader/submission/:modalName/:id"
+              element={
+                <FinalSubmissionPage
+                  groupId={selectedGroupId}
+                  group={myGroup}
+                  notify={notify}
+                  onRefresh={reloadGroup}
+                />
+              }
+            />
             <Route
               path="leader/notifications"
-              element={<Navigate to="/leader" replace />}
+              element={<LeaderNotifications notify={notify} />}
+            />
+            <Route
+              path="leader/settings/profile"
+              element={<LeaderSettings notify={notify} />}
             />
 
             <Route
@@ -695,7 +859,7 @@ export default function LeaderWorkspace({ logout }) {
               await reloadGroup();
               closeModal();
             } catch (err) {
-              //console.error("Task save failed:", err);
+              console.error("Task save failed:", err);
               notify("Failed to save task");
             }
           }}
@@ -719,7 +883,7 @@ export default function LeaderWorkspace({ logout }) {
               notify("Invitation sent successfully");
               closeModal();
             } catch (err) {
-              //console.error("Invite failed:", err);
+              console.error("Invite failed:", err);
               notify("Failed to invite member");
             }
           }}
@@ -757,7 +921,7 @@ export default function LeaderWorkspace({ logout }) {
               notify("Task assignment changed");
               closeModal();
             } catch (err) {
-              //console.error("Reassign failed:", err);
+              console.error("Reassign failed:", err);
               notify("Failed to reassign task");
             }
           }}
@@ -778,7 +942,7 @@ export default function LeaderWorkspace({ logout }) {
               notify("Member removed and their tasks unassigned");
               closeModal();
             } catch (err) {
-              //console.error("Remove member failed:", err);
+              console.error("Remove member failed:", err);
               notify("Failed to remove member");
             }
           }}
@@ -789,30 +953,8 @@ export default function LeaderWorkspace({ logout }) {
         <ReviewModal
           review={selected}
           close={closeModal}
-          decide={async (decision, feedback = "") => {
-            try {
-              const status =
-                decision === "Accepted" ? "assessed" : "changes_requested";
-              await api.post(
-                `/assessments/${selected.assessment?._id ?? selected.assessment}/answers/${selected._id}/assess`,
-                {
-                  status,
-                  feedback,
-                  scores: selected.scores ?? [],
-                },
-              );
-              await refreshAnswers();
-              notify(
-                decision === "Accepted"
-                  ? "Work accepted and contribution recorded"
-                  : "Revision request sent to member",
-              );
-              closeModal();
-            } catch (err) {
-              //console.error("Review decision failed:", err);
-              notify("Failed to record decision");
-            }
-          }}
+          onRefresh={reloadGroup}
+          notify={notify}
         />
       )}
 
@@ -828,7 +970,7 @@ export default function LeaderWorkspace({ logout }) {
               notify("Project submitted to lecturer successfully");
               closeModal();
             } catch (err) {
-              //console.error("Submit failed:", err);
+              console.error("Submit failed:", err);
               notify("Failed to submit project");
             }
           }}
@@ -847,7 +989,7 @@ export default function LeaderWorkspace({ logout }) {
               notify("Project archived");
               closeModal();
             } catch (err) {
-              //console.error("Archive failed:", err);
+              console.error("Archive failed:", err);
               notify("Failed to archive project");
             }
           }}

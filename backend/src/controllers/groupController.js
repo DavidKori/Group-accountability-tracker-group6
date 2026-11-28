@@ -365,6 +365,16 @@ export default {
   getGroup: async (req, res, next) => {
     try {
       const group = await Group.findById(req.params.id)
+        .populate({
+          path: "subtasks.assignee",
+          model: "User",
+          select: "name email studentId avatar",
+        })
+        .populate({
+          path: "subtasks.createdBy",
+          model: "User",
+          select: "name email",
+        })
         .populate("leader", "name email studentId")
         .populate("groupMembers", "name email studentId role")
         .populate({
@@ -389,6 +399,8 @@ export default {
       const inProgress = subtasks.filter(
         (s) => s.status === "in-progress",
       ).length;
+      const inReview = subtasks.filter((s) => s.status === "in-review").length;
+      const todo = subtasks.filter((s) => s.status === "todo").length;
 
       res.json({
         ...group.toObject(),
@@ -397,7 +409,8 @@ export default {
           total,
           done,
           inProgress,
-          todo: total - done - inProgress,
+          inReview,
+          todo,
           progress: total ? Math.round((done / total) * 100) : 0,
         },
       });
@@ -438,6 +451,7 @@ export default {
         "leader",
         "settings",
         "active",
+        "content",
       ];
 
       const updates = {};
@@ -643,10 +657,13 @@ export default {
     }
   },
 
-  // ── Subtask CRUD (leader only) ────────────────────────────────────
+  // ── Subtask CRUD ────────────────────────────────────────────────────
+
   listSubtasks: async (req, res, next) => {
     try {
-      const group = await Group.findById(req.params.id);
+      const group = await Group.findById(req.params.id)
+        .populate("subtasks.assignee", "name email studentId avatar")
+        .populate("subtasks.createdBy", "name email");
       if (!group) {
         res.status(404);
         throw new Error("Group not found");
@@ -668,26 +685,37 @@ export default {
         group: group._id,
         user: req.user._id,
       });
-      // console.log("leader:", membership);
       if (membership?.role !== "leader" && req.user.role !== "lecturer") {
         res.status(403);
         throw new Error("Only the group leader can create subtasks");
       }
 
-      const { title, description, assignee, priority, dueDate } = req.body;
+      const {
+        title,
+        description,
+        assignee,
+        priority,
+        dueDate,
+        content,
+        status,
+      } = req.body;
       if (!title) {
         res.status(400);
         throw new Error("Subtask title is required");
       }
 
-      group.subtasks.push({
+      const subtask = {
         title,
         description: description ?? "",
         assignee: assignee ?? null,
         createdBy: req.user._id,
         priority: priority ?? "medium",
         dueDate: dueDate ? new Date(dueDate) : null,
-      });
+        content: content ?? "",
+        status: status ?? "todo",
+      };
+
+      group.subtasks.push(subtask);
       await group.save();
 
       const created = group.subtasks[group.subtasks.length - 1];
@@ -721,43 +749,97 @@ export default {
         res.status(404);
         throw new Error("Group not found");
       }
-      const membership = await GroupMember.findOne({
-        group: groupId,
-        user: req.user._id,
-      });
       const subtask = group.subtasks.id(subtaskId);
       if (!subtask) {
         res.status(404);
         throw new Error("Subtask not found");
       }
 
+      const membership = await GroupMember.findOne({
+        group: groupId,
+        user: req.user._id,
+      });
       const isLeader = membership?.role === "leader";
       const isAssignee = String(subtask.assignee) === String(req.user._id);
-      if (!isLeader && !isAssignee && req.user.role !== "lecturer") {
+      const isLecturer = req.user.role === "lecturer";
+
+      // Assignee can update their own work (content, status up to in-review)
+      // Leader/lecturer can update anything including assignee and done.
+      if (!isLeader && !isAssignee && !isLecturer) {
         res.status(403);
         throw new Error("Not authorized to update this subtask");
       }
 
-      const allowed = [
+      const leaderFields = [
         "title",
         "description",
         "assignee",
-        "status",
         "priority",
         "dueDate",
+        "comment",
       ];
-      for (const k of allowed) {
-        if (req.body[k] !== undefined) subtask[k] = req.body[k];
+      const workerFields = ["content", "status"];
+
+      const updates = {};
+
+      if (isLeader || isLecturer) {
+        for (const k of leaderFields) {
+          if (req.body[k] !== undefined) updates[k] = req.body[k];
+        }
       }
-      if (req.body.status === "done" && !subtask.completedAt) {
+
+      for (const k of workerFields) {
+        if (req.body[k] !== undefined) updates[k] = req.body[k];
+      }
+
+      // Assignees cannot self-mark as done — that's a leader decision
+      if (isAssignee && !isLeader && !isLecturer && updates.status === "done") {
+        res.status(403);
+        throw new Error("Only the group leader can mark a subtask as done");
+      }
+
+      // Apply updates
+      for (const [key, value] of Object.entries(updates)) {
+        subtask[key] = value;
+      }
+
+      // Status side effects
+      if (updates.status === "done" && !subtask.completedAt) {
         subtask.completedAt = new Date();
       }
-      if (req.body.status && req.body.status !== "done") {
+      if (updates.status && updates.status !== "done") {
         subtask.completedAt = null;
       }
 
       await group.save();
-      res.json(subtask);
+
+      // Notify the leader when the member submits for review
+      if (
+        updates.status === "in-review" &&
+        isAssignee &&
+        !isLeader &&
+        group.leader
+      ) {
+        await Notification.create({
+          user: group.leader,
+          type: "submission",
+          title: `Work submitted in ${group.name}`,
+          message: `${req.user.name ?? "A member"} submitted "${subtask.title}" for review.`,
+          link: `/groups/${group._id}`,
+          meta: {
+            group: group._id,
+            project: group.project,
+            actor: req.user._id,
+          },
+        });
+      }
+
+      const populated = await Group.findById(groupId)
+        .populate("subtasks.assignee", "name email studentId avatar")
+        .populate("subtasks.createdBy", "name email");
+
+      const updated = populated.subtasks.id(subtaskId);
+      res.json(updated);
     } catch (err) {
       next(err);
     }
@@ -785,6 +867,145 @@ export default {
       );
       await group.save();
       res.json({ message: "Subtask deleted" });
+    } catch (err) {
+      next(err);
+    }
+  },
+  // ── Top-level subtask routes (no group id needed from the client) ──
+  findSubtaskContext: async (groupIdOrSubtaskId) => {
+    // Try as a group id first, then as a subtask id
+    let group = await Group.findOne({
+      "subtasks._id": groupIdOrSubtaskId,
+    });
+    return group;
+  },
+
+  getSubtaskById: async (req, res, next) => {
+    try {
+      const { subtaskId } = req.params;
+      const group = await Group.findOne({ "subtasks._id": subtaskId })
+        .populate("subtasks.assignee", "name email studentId avatar")
+        .populate("subtasks.createdBy", "name email")
+        .populate("leader", "name email studentId")
+        .populate("project", "title course");
+
+      if (!group) {
+        res.status(404);
+        throw new Error("Subtask not found");
+      }
+
+      const subtask = group.subtasks.id(subtaskId);
+      res.json({
+        ...subtask.toObject(),
+        groupId: group._id,
+        groupName: group.name,
+        groupCode: group.code,
+        groupLeaderId: group.leader?._id,
+        project: group.project,
+      });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  updateSubtaskById: async (req, res, next) => {
+    try {
+      const { subtaskId } = req.params;
+      const group = await Group.findOne({ "subtasks._id": subtaskId });
+
+      if (!group) {
+        res.status(404);
+        throw new Error("Subtask not found");
+      }
+
+      const subtask = group.subtasks.id(subtaskId);
+      if (!subtask) {
+        res.status(404);
+        throw new Error("Subtask not found");
+      }
+
+      const membership = await GroupMember.findOne({
+        group: group._id,
+        user: req.user._id,
+      });
+      const isLeader = membership?.role === "leader";
+      const isAssignee = String(subtask.assignee) === String(req.user._id);
+      const isLecturer = req.user.role === "lecturer";
+
+      if (!isLeader && !isAssignee && !isLecturer) {
+        res.status(403);
+        throw new Error("Not authorized to update this subtask");
+      }
+
+      const leaderFields = [
+        "title",
+        "description",
+        "assignee",
+        "priority",
+        "dueDate",
+      ];
+      const workerFields = ["content", "status"];
+
+      const updates = {};
+      if (isLeader || isLecturer) {
+        for (const k of leaderFields) {
+          if (req.body[k] !== undefined) updates[k] = req.body[k];
+        }
+      }
+      for (const k of workerFields) {
+        if (req.body[k] !== undefined) updates[k] = req.body[k];
+      }
+
+      if (isAssignee && !isLeader && !isLecturer && updates.status === "done") {
+        res.status(403);
+        throw new Error("Only the group leader can mark a subtask as done");
+      }
+
+      for (const [key, value] of Object.entries(updates)) {
+        subtask[key] = value;
+      }
+
+      if (updates.status === "done" && !subtask.completedAt) {
+        subtask.completedAt = new Date();
+      }
+      if (updates.status && updates.status !== "done") {
+        subtask.completedAt = null;
+      }
+
+      await group.save();
+
+      if (
+        updates.status === "in-review" &&
+        isAssignee &&
+        !isLeader &&
+        group.leader
+      ) {
+        await Notification.create({
+          user: group.leader,
+          type: "submission",
+          title: `Work submitted in ${group.name}`,
+          message: `${req.user.name ?? "A member"} submitted "${subtask.title}" for review.`,
+          link: `/groups/${group._id}`,
+          meta: {
+            group: group._id,
+            project: group.project,
+            actor: req.user._id,
+          },
+        });
+      }
+
+      const populated = await Group.findById(group._id)
+        .populate("subtasks.assignee", "name email studentId avatar")
+        .populate("subtasks.createdBy", "name email");
+
+      const updated = populated.subtasks.id(subtaskId);
+      res.json({
+        ...updated.toObject(),
+        groupId: group._id,
+        groupName: group.name,
+        groupCode: group.code,
+        groupLeaderId: group.leader,
+      });
     } catch (err) {
       next(err);
     }

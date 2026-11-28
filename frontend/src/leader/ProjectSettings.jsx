@@ -1,64 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  LAvatar,
   LBadge,
   LButton,
   LField,
   LIcon,
-  LProgress,
   LSelect,
   PageTitle,
-  Stat,
 } from "../components/LeaderUI.jsx";
 import api from "../api/axios.js";
 import { useGroup } from "../context/groupContext.jsx";
 import { useUser } from "../context/userContext.jsx";
-
-// Default toggle rows per tab. Saved values on group.settings override these.
-const DEFAULT_TOGGLES = {
-  permissions: [
-    ["Members can comment on all tasks", true],
-    ["Members can view team contribution totals", true],
-    ["Members can upload shared project files", true],
-    ["Members can create their own tasks", false],
-    ["Members can invite other people", false],
-  ],
-  workflow: [
-    ["Require members to accept assignments", true],
-    ["Require evidence before submission", true],
-    ["Require leader review for every task", true],
-    ["Allow members to resubmit revisions", true],
-    ["Automatically close accepted tasks", true],
-  ],
-  notifications: [
-    ["New task assignments", true],
-    ["Task deadline reminders", true],
-    ["Member submissions", true],
-    ["Overdue tasks", true],
-    ["New project comments", false],
-    ["Weekly project digest", true],
-  ],
-  lecturer: [
-    ["View project members and roles", true],
-    ["View tasks and status history", true],
-    ["View submitted evidence", true],
-    ["View activity and contribution reports", true],
-    ["Receive weekly progress updates", false],
-  ],
-};
-
-const buildToggles = (saved = {}) =>
-  Object.fromEntries(
-    Object.entries(DEFAULT_TOGGLES).map(([section, rows]) => [
-      section,
-      Object.fromEntries(
-        rows.map(([label, enabled]) => [
-          label,
-          saved?.[section]?.[label] ?? enabled,
-        ]),
-      ),
-    ]),
-  );
 
 const toDateInput = (value) => {
   const date = new Date(value);
@@ -74,12 +25,12 @@ export default function ProjectSettings({
   refresh,
 }) {
   const { groups, fetchGroups } = useGroup();
-  const { user } = useUser();
+  const { user, students } = useUser();
   const [tab, setTab] = useState("General");
   const [saving, setSaving] = useState(false);
+  const [localError, setLocalError] = useState("");
 
-  // Selected group (passed by the workspace); falls back to the first group
-  // the user leads, then the first group they belong to.
+  // Selected group — prefer the workspace-passed groupId
   const group = useMemo(() => {
     const list = Array.isArray(groups) ? groups : [];
     if (groupId) {
@@ -101,92 +52,128 @@ export default function ProjectSettings({
   const isLeader =
     group?.myRole === "leader" ||
     String(group?.leader?._id ?? group?.leader) === String(user?._id);
+  const isLecturer = user?.role === "lecturer";
+  const canEdit = isLeader || isLecturer;
 
-  const [projectName, setProjectName] = useState("");
-  const [description, setDescription] = useState("");
-  const [visibility, setVisibility] = useState("Private to invited members");
-  const [deadline, setDeadline] = useState("");
-  const [reviewPeriod, setReviewPeriod] = useState("48 hours");
-  const [taskPriority, setTaskPriority] = useState("Medium");
-  const [toggles, setToggles] = useState(buildToggles());
-  const courseCode = project?.course ?? group?.code ?? "";
+  // Editable fields, all backed by the Group schema
+  const [groupName, setGroupName] = useState("");
+  const [groupCode, setGroupCode] = useState("");
+  const [taskTitle, setTaskTitle] = useState("");
+  const [dueLabel, setDueLabel] = useState("");
+  const [leaderId, setLeaderId] = useState("");
 
-  // Load real values whenever the selected group (project) changes.
+  const courseCode = project?.course ?? "";
+  const projectTitle = project?.title ?? "";
+  const projectDescription = project?.description ?? "";
+  const projectDeadline = project?.deadline;
+
+  // Available members for leader transfer
+  const members = useMemo(() => {
+    const ids = group?.groupMembers ?? [];
+    return ids
+      .map((m) => {
+        if (typeof m === "object") return m;
+        return (students || []).find((s) => String(s._id) === String(m));
+      })
+      .filter(Boolean);
+  }, [group?.groupMembers, students]);
+
+  // Sync editable fields when the group changes
   useEffect(() => {
-    const saved = group?.settings ?? {};
-    setProjectName(saved.general?.name ?? project?.title ?? group?.name ?? "");
-    setDescription(saved.general?.description ?? project?.description ?? "");
-    setVisibility(saved.general?.visibility ?? "Private to invited members");
-    setDeadline(toDateInput(saved.general?.deadline ?? project?.deadline));
-    setReviewPeriod(saved.workflow?.reviewPeriod ?? "48 hours");
-    setTaskPriority(saved.workflow?.taskPriority ?? "Medium");
-    setToggles(buildToggles(saved));
+    if (!group) return;
+    setGroupName(group.name ?? "");
+    setGroupCode(group.code ?? "");
+    setTaskTitle(group.task ?? "");
+    setDueLabel(group.due ?? "");
+    setLeaderId(String(group.leader?._id ?? group.leader ?? ""));
+    setLocalError("");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [group?._id]);
 
-  const setToggle = (section, label, value) =>
-    setToggles((current) => ({
-      ...current,
-      [section]: { ...current[section], [label]: value },
-    }));
-
-  // Saves the current tab under group.settings.<section>.
-  const save = async () => {
+  // ── Saves ────────────────────────────────────────────────────────
+  const saveGeneral = async () => {
     if (!group?._id) return notify("No project selected");
-    const sections = {
-      General: {
-        general: {
-          name: projectName,
-          description,
-          visibility,
-          deadline: deadline || null,
-        },
-      },
-      "Access & roles": { permissions: toggles.permissions },
-      "Task workflow": {
-        workflow: { ...toggles.workflow, reviewPeriod, taskPriority },
-      },
-      Notifications: { notifications: toggles.notifications },
-      "Lecturer access": { lecturer: toggles.lecturer },
-    };
-    const payload = sections[tab];
-    if (!payload) return;
+    if (!groupName.trim()) {
+      setLocalError("Group name is required.");
+      return;
+    }
     setSaving(true);
+    setLocalError("");
     try {
-      await api.put(`/groups/${group._id}`, {
-        settings: { ...(group.settings ?? {}), ...payload },
-      });
+      const payload = {
+        name: groupName.trim(),
+        code: groupCode.trim(),
+        task: taskTitle.trim(),
+        due: dueLabel.trim(),
+      };
+      if (leaderId && leaderId !== String(group.leader?._id ?? group.leader)) {
+        payload.leader = leaderId;
+      }
+      await api.put(`/groups/${group._id}`, payload);
       await (refresh ?? fetchGroups)?.();
-      notify(`${tab} settings saved`);
+      notify("Project details saved");
     } catch (err) {
-      //console.error("Save settings failed:", err);
-      notify(`Failed to save ${tab} settings`);
+      setLocalError(
+        err.response?.data?.message ||
+          err.message ||
+          "Failed to save project details",
+      );
     } finally {
       setSaving(false);
     }
   };
-  const locked = !isLeader || saving;
+
+  const transferLeadership = async (newLeaderId) => {
+    if (!group?._id || !newLeaderId) return;
+    setSaving(true);
+    setLocalError("");
+    try {
+      await api.put(`/groups/${group._id}`, { leader: newLeaderId });
+      await (refresh ?? fetchGroups)?.();
+      notify("Leadership transferred");
+    } catch (err) {
+      setLocalError(
+        err.response?.data?.message ||
+          err.message ||
+          "Failed to transfer leadership",
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const archiveProject = () => {
+    openModal("danger");
+  };
+
+  const locked = !canEdit || saving;
+  const tabs = [
+    ["General", "settings"],
+    ["Members & leader", "users"],
+    ["Lecturer access", "shield"],
+    ["Danger zone", "alert"],
+  ];
+
   return (
     <>
       <PageTitle
         eyebrow="PROJECT ADMINISTRATION"
         title="Project settings"
-        description="Manage project details, permissions, review rules, notifications, and lecturer access."
+        description="Manage the group identity, leader, and lecturer access."
       >
-        <LButton onClick={save} disabled={locked}>
-          <LIcon name="check" /> Save changes
-        </LButton>
+        {tab === "General" && (
+          <LButton onClick={saveGeneral} disabled={locked}>
+            <LIcon name="check" />
+            {saving ? "Saving..." : "Save changes"}
+          </LButton>
+        )}
       </PageTitle>
+
+      {localError && <p className="form-error">{localError}</p>}
+
       <div className="l-settings-layout">
         <nav>
-          {[
-            ["General", "settings"],
-            ["Access & roles", "shield"],
-            ["Task workflow", "tasks"],
-            ["Notifications", "bell"],
-            ["Lecturer access", "eye"],
-            ["Danger zone", "alert"],
-          ].map(([label, icon]) => (
+          {tabs.map(([label, icon]) => (
             <button
               key={label}
               className={tab === label ? "active" : ""}
@@ -197,141 +184,169 @@ export default function ProjectSettings({
             </button>
           ))}
         </nav>
+
         <section className="l-card l-settings-panel">
           {tab === "General" && (
             <>
               <SettingsHeading
-                title="Project details"
-                text="Information visible to all project members."
+                title="Group details"
+                text="Editable fields from the Group record. Project metadata comes from the lecturer's project and cannot be changed here."
               />
+
               <LField
-                label="Project name"
-                value={projectName}
-                onChange={(event) => setProjectName(event.target.value)}
+                label="Group name"
+                value={groupName}
+                onChange={(e) => setGroupName(e.target.value)}
+                placeholder="e.g. Sustainable Campus A"
               />
-              <label className="l-field">
-                <span>Project description</span>
-                <textarea
-                  value={description}
-                  onChange={(event) => setDescription(event.target.value)}
-                />
-              </label>
+
               <div className="l-form-grid">
                 <LField
-                  label="Course code"
+                  label="Group code"
+                  value={groupCode}
+                  onChange={(e) => setGroupCode(e.target.value)}
+                  placeholder="e.g. ENV-304-A"
+                />
+                <LField
+                  label="Task label"
+                  value={taskTitle}
+                  onChange={(e) => setTaskTitle(e.target.value)}
+                  placeholder="e.g. Final research project"
+                />
+              </div>
+
+              <div className="l-form-grid">
+                <LField
+                  label="Due label"
+                  value={dueLabel}
+                  onChange={(e) => setDueLabel(e.target.value)}
+                  placeholder="e.g. June 2"
+                />
+                <LField
+                  label="Course"
                   value={courseCode}
                   onChange={() => {}}
-                />
-                <LField
-                  label="Final deadline"
-                  type="date"
-                  value={deadline}
-                  onChange={(event) => setDeadline(event.target.value)}
+                  placeholder="Set by lecturer"
                 />
               </div>
-              <LSelect
-                label="Project visibility"
-                value={visibility}
-                onChange={(event) => setVisibility(event.target.value)}
+
+              <LButton onClick={saveGeneral} disabled={locked}>
+                {saving ? "Saving..." : "Save project details"}
+              </LButton>
+
+              <div
+                className="l-settings-heading"
+                style={{ marginTop: 24, marginBottom: 12 }}
               >
-                <option>Private to invited members</option>
-                <option>Visible to course members</option>
-                <option>Visible by invitation link</option>
-              </LSelect>
-              <LButton onClick={save} disabled={locked}>
-                Save project details
-              </LButton>
-            </>
-          )}
-          {tab === "Access & roles" && (
-            <>
-              <SettingsHeading
-                title="Member permissions"
-                text="Control what project members can change."
-              />
-              {DEFAULT_TOGGLES.permissions.map(([label]) => (
-                <ToggleRow
-                  key={label}
-                  label={label}
-                  description="Applies to all current and future members."
-                  enabled={toggles.permissions[label]}
-                  onChange={(value) => setToggle("permissions", label, value)}
-                  disabled={!isLeader}
-                />
-              ))}
-              <LButton onClick={save} disabled={locked}>
-                Save permissions
-              </LButton>
-            </>
-          )}
-          {tab === "Task workflow" && (
-            <>
-              <SettingsHeading
-                title="Task and review workflow"
-                text="Set the quality gates used before final submission."
-              />
-              {DEFAULT_TOGGLES.workflow.map(([label]) => (
-                <ToggleRow
-                  key={label}
-                  label={label}
-                  description="Recommended for a reliable contribution trail."
-                  enabled={toggles.workflow[label]}
-                  onChange={(value) => setToggle("workflow", label, value)}
-                  disabled={!isLeader}
-                />
-              ))}
-              <div className="l-form-grid">
-                <LSelect
-                  label="Default review period"
-                  value={reviewPeriod}
-                  onChange={(event) => setReviewPeriod(event.target.value)}
-                >
-                  <option>24 hours</option>
-                  <option>48 hours</option>
-                  <option>72 hours</option>
-                </LSelect>
-                <LSelect
-                  label="Default task priority"
-                  value={taskPriority}
-                  onChange={(event) => setTaskPriority(event.target.value)}
-                >
-                  <option>Low</option>
-                  <option>Medium</option>
-                  <option>High</option>
-                </LSelect>
+                <h2>Project information</h2>
+                <p>Read-only — managed by the lecturer.</p>
               </div>
-              <LButton onClick={save} disabled={locked}>
-                Save workflow
-              </LButton>
+
+              <div className="l-access-card">
+                <span>
+                  <LIcon name="file" />
+                </span>
+                <div>
+                  <b>{projectTitle || "No project linked"}</b>
+                  <p>
+                    {projectDescription || "No description set"}
+                    {projectDeadline
+                      ? ` · Deadline ${new Date(
+                          projectDeadline,
+                        ).toLocaleDateString("en-GB", {
+                          day: "numeric",
+                          month: "short",
+                          year: "numeric",
+                        })}`
+                      : ""}
+                  </p>
+                </div>
+              </div>
             </>
           )}
-          {tab === "Notifications" && (
+
+          {tab === "Members & leader" && (
             <>
               <SettingsHeading
-                title="Project notifications"
-                text="Choose which team events should generate alerts."
+                title="Leadership and members"
+                text="Transfer leadership to another member of this group."
               />
-              {DEFAULT_TOGGLES.notifications.map(([label]) => (
-                <ToggleRow
-                  key={label}
-                  label={label}
-                  description="Send in-app and email notifications."
-                  enabled={toggles.notifications[label]}
-                  onChange={(value) => setToggle("notifications", label, value)}
-                  disabled={!isLeader}
-                />
-              ))}
-              <LButton onClick={save} disabled={locked}>
-                Save notification rules
+
+              <LSelect
+                label="Current leader"
+                value={leaderId}
+                onChange={(e) => setLeaderId(e.target.value)}
+              >
+                {members.length === 0 && (
+                  <option value="">No members in this group</option>
+                )}
+                {members.map((m) => (
+                  <option key={m._id} value={m._id}>
+                    {m.name}
+                  </option>
+                ))}
+              </LSelect>
+
+              <LButton
+                onClick={() => transferLeadership(leaderId)}
+                disabled={
+                  locked ||
+                  !leaderId ||
+                  leaderId === String(group?.leader?._id ?? group?.leader)
+                }
+              >
+                <LIcon name="users" />
+                {saving ? "Updating..." : "Transfer leadership"}
               </LButton>
+
+              <div
+                className="l-settings-heading"
+                style={{ marginTop: 24, marginBottom: 12 }}
+              >
+                <h2>Current members</h2>
+                <p>{members.length} people in this group</p>
+              </div>
+
+              {members.length === 0 && (
+                <p className="l-empty-copy">No members in this group yet.</p>
+              )}
+
+              {members.map((m) => {
+                const isCurrentLeader =
+                  String(m._id) === String(group?.leader?._id ?? group?.leader);
+                return (
+                  <div
+                    key={m._id}
+                    className="l-setting-row"
+                    style={{ alignItems: "center", gap: 12 }}
+                  >
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <b style={{ display: "block" }}>{m.name}</b>
+                      <small style={{ color: "#6d7886" }}>
+                        {m.email ?? "No email"}
+                        {m.studentId ? ` · ${m.studentId}` : ""}
+                      </small>
+                    </div>
+                    {isCurrentLeader ? (
+                      <LBadge tone="green">LEADER</LBadge>
+                    ) : (
+                      <LBadge tone="slate">
+                        {(m.role ?? "member").toUpperCase()}
+                      </LBadge>
+                    )}
+                  </div>
+                );
+              })}
             </>
           )}
+
           {tab === "Lecturer access" && (
             <>
               <SettingsHeading
                 title="Lecturer visibility"
-                text="Control assessment access and final submission."
+                text="The lecturer has full read access to this group's tasks, evidence, and contribution data."
               />
+
               {lecturer ? (
                 <div className="l-access-card">
                   <span>
@@ -340,8 +355,8 @@ export default function ProjectSettings({
                   <div>
                     <b>{lecturer.name ?? "Lecturer"}</b>
                     <p>
-                      {lecturer.email ? `${lecturer.email} · ` : ""}Full project
-                      access
+                      {lecturer.email ? `${lecturer.email} · ` : ""}
+                      Full project access
                     </p>
                   </div>
                   <LBadge tone="green">ACTIVE</LBadge>
@@ -351,63 +366,47 @@ export default function ProjectSettings({
                   No lecturer is linked to this project yet.
                 </p>
               )}
-              {DEFAULT_TOGGLES.lecturer.map(([label]) => (
-                <ToggleRow
-                  key={label}
-                  label={label}
-                  description="Included in lecturer project access."
-                  enabled={toggles.lecturer[label]}
-                  onChange={(value) => setToggle("lecturer", label, value)}
-                  disabled={!isLeader}
-                />
-              ))}
-              <div className="l-settings-actions">
-                <LButton
-                  kind="secondary"
-                  onClick={() => notify("Access invitation copied")}
-                >
-                  <LIcon name="users" /> Invite another lecturer
-                </LButton>
-                <LButton
-                  onClick={() => openModal("submit")}
-                  disabled={!isLeader}
-                >
-                  <LIcon name="send" /> Submit project
-                </LButton>
+
+              <div className="l-info" style={{ marginTop: 12 }}>
+                <LIcon name="shield" size={14} />
+                <span>
+                  The lecturer can view every subtask, comment, and submission
+                  in this group. Permissions are managed at the project level by
+                  the lecturer and cannot be modified here.
+                </span>
               </div>
+
+              {canEdit && (
+                <div className="l-settings-actions" style={{ marginTop: 16 }}>
+                  <LButton kind="secondary" onClick={() => openModal("submit")}>
+                    <LIcon name="send" /> Submit project to lecturer
+                  </LButton>
+                </div>
+              )}
             </>
           )}
+
           {tab === "Danger zone" && (
             <>
               <SettingsHeading
                 title="Danger zone"
-                text="These actions affect every member and may not be reversible."
+                text="These actions affect every member of the group."
               />
-              <div className="l-danger-row">
-                <div>
-                  <b>Transfer leadership</b>
-                  <p>Assign another active member as the group leader.</p>
-                </div>
-                <LButton kind="secondary">Transfer</LButton>
-              </div>
-              <div className="l-danger-row">
-                <div>
-                  <b>Export and close project</b>
-                  <p>Download a final archive and prevent further changes.</p>
-                </div>
-                <LButton kind="secondary">Export & close</LButton>
-              </div>
+
               <div className="l-danger-row critical">
                 <div>
                   <b>Archive project</b>
-                  <p>Make this project read-only for all members.</p>
+                  <p>
+                    Make this group read-only for all members. Tasks, evidence,
+                    and reports remain available to the lecturer.
+                  </p>
                 </div>
                 <LButton
                   kind="danger"
-                  disabled={!isLeader}
-                  onClick={() => openModal("danger")}
+                  disabled={!canEdit || saving}
+                  onClick={archiveProject}
                 >
-                  Archive project
+                  Archive group
                 </LButton>
               </div>
             </>
@@ -424,22 +423,5 @@ function SettingsHeading({ title, text }) {
       <h2>{title}</h2>
       <p>{text}</p>
     </div>
-  );
-}
-
-function ToggleRow({ label, description, enabled, onChange, disabled }) {
-  return (
-    <label className="l-toggle-row">
-      <span>
-        <b>{label}</b>
-        <small>{description}</small>
-      </span>
-      <input
-        type="checkbox"
-        checked={Boolean(enabled)}
-        disabled={disabled}
-        onChange={(event) => onChange(event.target.checked)}
-      />
-    </label>
   );
 }

@@ -227,8 +227,8 @@ export default function ReportsPage({
           onChange={(event) => setRange(event.target.value)}
         >
           <option>Whole project</option>
-          <option>Last 30 days</option>
-          <option>This week</option>
+          {/* <option>Last 30 days</option>
+          <option>This week</option> */}
         </LSelect>
         <LButton
           kind="secondary"
@@ -237,9 +237,12 @@ export default function ReportsPage({
             window.print();
           }}
         >
-          <LIcon name="download" /> Export PDF
+          <LIcon name="download" /> Print State
         </LButton>
-        <LButton onClick={generateReport}>
+        <LButton
+          onClick={generateReport}
+          title={"Scroll down to find the generated report (JSON)"}
+        >
           <LIcon name="chart" /> Generate report
         </LButton>
       </PageTitle>

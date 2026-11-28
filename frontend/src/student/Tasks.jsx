@@ -21,7 +21,7 @@ export default function TasksPage({ tasks, filter, setFilter, openTask }) {
         description="Accept assignments, complete work, attach evidence, and submit for review."
         actions={
           <Button variant="secondary">
-            <Icon name="calendar" /> Calendar view
+            <Icon name="calendar" /> Work view
           </Button>
         }
       />
@@ -82,8 +82,14 @@ export default function TasksPage({ tasks, filter, setFilter, openTask }) {
                   >
                     {(task.priority ?? "Medium").toUpperCase()} PRIORITY
                   </Badge>
+
                   <h2>{task.title}</h2>
                   <p>{task.description}</p>
+                  <p
+                    dangerouslySetInnerHTML={{
+                      __html: task?.content.toString(),
+                    }}
+                  ></p>
                 </div>
                 <Badge
                   tone={

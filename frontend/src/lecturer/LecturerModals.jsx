@@ -15,7 +15,624 @@ import api from "../api/axios.js";
 import { useTask } from "../context/taskContext.jsx";
 import { useUser } from "../context/userContext.jsx";
 import { getAvailableMembers } from "./data.js";
+const gradeFromMark = (mark) => {
+  const m = Number(mark);
+  if (Number.isNaN(m)) return "";
+  if (m >= 70) return "A";
+  if (m >= 60) return "B";
+  if (m >= 50) return "C";
+  if (m >= 40) return "D";
+  if (m >= 1) return "E";
+  return "";
+};
 
+const stripHtml = (html) =>
+  String(html ?? "")
+    .replace(/<[^>]*>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+const formatStamp = (value) => {
+  if (!value) return "—";
+  const d = new Date(value);
+  return Number.isNaN(d.getTime())
+    ? "—"
+    : d.toLocaleString("en-US", {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+      });
+};
+
+const formatDate = (value) => {
+  if (!value) return "—";
+  const d = new Date(value);
+  return Number.isNaN(d.getTime())
+    ? "—"
+    : d.toLocaleDateString("en-GB", {
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+      });
+};
+
+const STATUS_LABEL = {
+  submitted: "Ready to assess",
+  "redo-requested": "Changes requested",
+  graded: "Assessed",
+};
+
+const STATUS_TONE = {
+  submitted: "slate",
+  "redo-requested": "amber",
+  graded: "blue",
+};
+
+export function FinalSubmissionModal({ submission, close, onRefresh, notify }) {
+  const [marks, setMarks] = useState(
+    submission?.marks !== null && submission?.marks !== undefined
+      ? String(submission.marks)
+      : "",
+  );
+  const [feedback, setFeedback] = useState(submission?.lecturerFeedback ?? "");
+  const [redoFeedback, setRedoFeedback] = useState(
+    submission?.redoFeedback ?? "",
+  );
+  const [busyAction, setBusyAction] = useState(null);
+  const [error, setError] = useState("");
+  const [showRedoForm, setShowRedoForm] = useState(false);
+
+  if (!submission) return null;
+
+  const isSubmitted = submission.status === "submitted";
+  const isRedo = submission.status === "redo-requested";
+  const isGraded = submission.status === "graded";
+  const hasGrade = submission.marks !== null && submission.marks !== undefined;
+
+  const groupName =
+    typeof submission.group === "object"
+      ? (submission.group?.name ?? "Group")
+      : "Group";
+  const groupCode =
+    typeof submission.group === "object" ? (submission.group?.code ?? "") : "";
+  const leaderName =
+    typeof submission.leader === "object"
+      ? (submission.leader?.name ?? "Leader")
+      : "Leader";
+  const projectTitle =
+    typeof submission.project === "object"
+      ? (submission.project?.title ?? "")
+      : "";
+
+  const liveMark = Number(marks);
+  const liveGrade = Number.isNaN(liveMark) ? "" : gradeFromMark(liveMark);
+
+  const items = Array.isArray(submission.compiledItems)
+    ? submission.compiledItems
+    : [];
+
+  const sortedItems = [...items].sort(
+    (a, b) => (a.order ?? 0) - (b.order ?? 0),
+  );
+
+  const publishGrade = async () => {
+    if (
+      marks === "" ||
+      Number.isNaN(liveMark) ||
+      liveMark < 0 ||
+      liveMark > 100
+    ) {
+      setError("Enter marks between 0 and 100.");
+      return;
+    }
+    setBusyAction("grade");
+    setError("");
+    try {
+      await api.put(`/final-submissions/${submission._id}/grade`, {
+        marks: liveMark,
+        lecturerFeedback: feedback.trim(),
+      });
+      await onRefresh?.();
+      notify?.(`Grade published: ${liveMark}/100 (${gradeFromMark(liveMark)})`);
+      close();
+    } catch (err) {
+      setError(
+        err.response?.data?.message || err.message || "Failed to publish grade",
+      );
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const requestRedo = async () => {
+    if (!redoFeedback.trim()) {
+      setError("Add feedback explaining what needs to be redone.");
+      return;
+    }
+    setBusyAction("redo");
+    setError("");
+    try {
+      await api.put(`/final-submissions/${submission._id}/redo`, {
+        feedback: redoFeedback.trim(),
+      });
+      await onRefresh?.();
+      notify?.("Redo requested — leader has been notified");
+      close();
+    } catch (err) {
+      setError(
+        err.response?.data?.message || err.message || "Failed to request redo",
+      );
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const clearRedo = async () => {
+    setBusyAction("clear");
+    setError("");
+    try {
+      await api.put(`/final-submissions/${submission._id}/clear-redo`);
+      await onRefresh?.();
+      notify?.("Redo cleared");
+      close();
+    } catch (err) {
+      setError(
+        err.response?.data?.message || err.message || "Failed to clear redo",
+      );
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  return (
+    <Modal
+      wide
+      title={submission.title ?? "Final submission"}
+      subtitle={`${groupName}${groupCode ? ` · ${groupCode}` : ""}${
+        projectTitle ? ` · ${projectTitle}` : ""
+      } · Led by ${leaderName}`}
+      close={close}
+      footer={
+        isGraded ? (
+          <>
+            <Button kind="secondary" onClick={close}>
+              Close
+            </Button>
+            <Button
+              kind="secondary"
+              onClick={() => {
+                setShowRedoForm(true);
+                setError("");
+              }}
+              disabled={busyAction !== null}
+            >
+              <Icon name="edit" /> Request redo
+            </Button>
+            <Button
+              onClick={publishGrade}
+              disabled={busyAction !== null || !marks}
+            >
+              <Icon name="check" />
+              {busyAction === "grade" ? "Updating…" : "Update grade"}
+            </Button>
+          </>
+        ) : isRedo ? (
+          <>
+            <Button kind="secondary" onClick={close}>
+              Close
+            </Button>
+            <Button
+              kind="secondary"
+              onClick={clearRedo}
+              disabled={busyAction !== null}
+            >
+              Clear redo
+            </Button>
+            <Button
+              onClick={publishGrade}
+              disabled={busyAction !== null || !marks}
+            >
+              <Icon name="check" />
+              {busyAction === "grade" ? "Publishing…" : "Publish grade"}
+            </Button>
+          </>
+        ) : (
+          <>
+            <Button kind="secondary" onClick={close}>
+              Close
+            </Button>
+            <Button
+              kind="secondary"
+              onClick={() => {
+                setShowRedoForm(true);
+                setError("");
+              }}
+              disabled={busyAction !== null}
+            >
+              <Icon name="edit" /> Request redo
+            </Button>
+            <Button
+              onClick={publishGrade}
+              disabled={busyAction !== null || !marks}
+            >
+              <Icon name="check" />
+              {busyAction === "grade" ? "Publishing…" : "Publish grade"}
+            </Button>
+          </>
+        )
+      }
+    >
+      {error && <p className="t-error">{error}</p>}
+
+      {/* ── Status strip ─────────────────────────────────────────── */}
+      <div
+        style={{
+          display: "flex",
+          gap: 12,
+          alignItems: "center",
+          padding: 12,
+          background: "#f6f9fd",
+          border: "1px solid #e0e8f2",
+          borderRadius: 10,
+          marginBottom: 14,
+        }}
+      >
+        <span
+          style={{
+            display: "grid",
+            placeItems: "center",
+            width: 40,
+            height: 40,
+            background: "#edf4ff",
+            color: "#2c63bf",
+            borderRadius: 10,
+          }}
+        >
+          <Icon name="file" size={20} />
+        </span>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 8,
+              marginBottom: 4,
+            }}
+          >
+            <Badge tone={STATUS_TONE[submission.status] ?? "slate"}>
+              {STATUS_LABEL[submission.status] ?? submission.status}
+            </Badge>
+            {hasGrade && (
+              <Badge tone="blue">
+                {submission.marks}/100 · {submission.grade}
+              </Badge>
+            )}
+            {submission.resubmittedAt && (
+              <Badge tone="amber">RESUBMITTED</Badge>
+            )}
+          </div>
+          <small style={{ color: "#6d7886", fontSize: 12 }}>
+            Submitted {formatStamp(submission.submittedAt)}
+            {submission.resubmittedAt
+              ? ` · Resubmitted ${formatStamp(submission.resubmittedAt)}`
+              : ""}
+          </small>
+        </div>
+        <div style={{ textAlign: "right" }}>
+          <small style={{ color: "#6d7886", fontSize: 11 }}>ITEMS</small>
+          <b style={{ display: "block", fontSize: 18 }}>{items.length}</b>
+        </div>
+      </div>
+
+      {/* ── Leader intro ─────────────────────────────────────────── */}
+      {submission.description && (
+        <>
+          <h3 className="t-section-label">Leader's introduction</h3>
+          <div
+            className="t-card"
+            style={{
+              padding: 14,
+              background: "#fafbfd",
+              lineHeight: 1.6,
+              fontSize: 14,
+              whiteSpace: "pre-wrap",
+            }}
+          >
+            {submission.description}
+          </div>
+        </>
+      )}
+
+      {/* ── Redo feedback (if active) ─────────────────────────────── */}
+      {isRedo && submission.redoFeedback && (
+        <>
+          <h3 className="t-section-label">Current redo feedback</h3>
+          <div
+            className="t-card"
+            style={{
+              padding: 12,
+              background: "#fff9e6",
+              border: "1px solid #f0e2b6",
+              color: "#5f5024",
+              fontSize: 13,
+              lineHeight: 1.6,
+              whiteSpace: "pre-wrap",
+            }}
+          >
+            {submission.redoFeedback}
+          </div>
+        </>
+      )}
+
+      {/* ── Compiled items ───────────────────────────────────────── */}
+      <h3 className="t-section-label">
+        Compiled work ({sortedItems.length} item
+        {sortedItems.length === 1 ? "" : "s"})
+      </h3>
+
+      {sortedItems.length === 0 && (
+        <p className="t-empty-copy">No compiled items in this submission.</p>
+      )}
+
+      {sortedItems.map((item, index) => {
+        const assigneeName =
+          typeof item.assigneeId === "object"
+            ? item.assigneeId?.name
+            : item.assigneeName;
+        const html = String(item.content ?? "");
+        const hasHtml = html.replace(/<[^>]*>/g, "").trim().length > 0;
+
+        return (
+          <div
+            key={String(item.subtaskId ?? index)}
+            style={{
+              border: "1px solid #e0e8f2",
+              borderRadius: 10,
+              marginBottom: 10,
+              overflow: "hidden",
+            }}
+          >
+            <div
+              style={{
+                padding: "10px 14px",
+                background: "#f6f9fd",
+                borderBottom: "1px solid #e0e8f2",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: 10,
+              }}
+            >
+              <div style={{ minWidth: 0 }}>
+                <b style={{ display: "block", fontSize: 14 }}>
+                  {index + 1}. {item.title ?? "Untitled"}
+                </b>
+                <small style={{ color: "#6d7886", fontSize: 12 }}>
+                  {assigneeName ?? "Unassigned"} · Done{" "}
+                  {formatDate(item.completedAt)}
+                </small>
+              </div>
+              <Badge tone="slate">{stripHtml(html).length} chars</Badge>
+            </div>
+            <div
+              style={{
+                padding: 14,
+                lineHeight: 1.6,
+                fontSize: 14,
+                maxHeight: 260,
+                overflowY: "auto",
+                background: "#fff",
+              }}
+              dangerouslySetInnerHTML={
+                hasHtml
+                  ? { __html: html }
+                  : { __html: '<span style="color:#8793a0">No content</span>' }
+              }
+            />
+            {item.comments && (
+              <div
+                style={{
+                  padding: "10px 14px",
+                  background: "#fff9e6",
+                  borderTop: "1px solid #f0e2b6",
+                  fontSize: 12,
+                  color: "#5f5024",
+                }}
+              >
+                <b>Leader's note:</b> {item.comments}
+              </div>
+            )}
+          </div>
+        );
+      })}
+
+      {/* ── Grading form ─────────────────────────────────────────── */}
+      {!showRedoForm && (
+        <>
+          <h3 className="t-section-label">Assessment</h3>
+
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "1fr 1fr",
+              gap: 12,
+              marginBottom: 12,
+            }}
+          >
+            <div>
+              <label className="t-field" style={{ marginBottom: 0 }}>
+                <span>Marks (0–100)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={marks}
+                  onChange={(e) => {
+                    setMarks(e.target.value);
+                    setError("");
+                  }}
+                  placeholder="e.g. 74"
+                  disabled={busyAction !== null}
+                />
+              </label>
+              {marks !== "" && (
+                <small
+                  style={{
+                    display: "block",
+                    marginTop: 6,
+                    fontSize: 12,
+                    color: "#2c63bf",
+                  }}
+                >
+                  Auto-grade: <strong>{liveGrade || "—"}</strong>
+                </small>
+              )}
+            </div>
+            <div>
+              <label className="t-field" style={{ marginBottom: 0 }}>
+                <span>Grade</span>
+                <input
+                  type="text"
+                  value={liveGrade || submission.grade || ""}
+                  readOnly
+                  placeholder="Computed from marks"
+                  style={{ background: "#f7f9fb" }}
+                />
+              </label>
+            </div>
+          </div>
+
+          <label className="t-field" style={{ marginBottom: 12 }}>
+            <span>Feedback to leader</span>
+            <textarea
+              value={feedback}
+              onChange={(e) => setFeedback(e.target.value)}
+              placeholder="Explain your grade: strengths, areas for improvement, or notes the leader should know."
+              rows={3}
+              disabled={busyAction !== null}
+            />
+          </label>
+
+          <div className="t-info">
+            <Icon name="shield" />
+            <p>
+              Grade boundaries: 70–100 A · 60–69 B · 50–59 C · 40–49 D · 1–39 E.
+              Publishing updates the leader's view instantly.
+            </p>
+          </div>
+        </>
+      )}
+
+      {/* ── Redo form ─────────────────────────────────────────────── */}
+      {showRedoForm && (
+        <>
+          <h3 className="t-section-label">Request a redo</h3>
+          <label className="t-field" style={{ marginBottom: 12 }}>
+            <span>What needs to change?</span>
+            <textarea
+              value={redoFeedback}
+              onChange={(e) => setRedoFeedback(e.target.value)}
+              placeholder="Be specific — the leader needs actionable steps to fix the submission."
+              rows={4}
+              disabled={busyAction !== null}
+            />
+          </label>
+
+          <div
+            style={{
+              display: "flex",
+              gap: 8,
+              justifyContent: "flex-end",
+              marginBottom: 12,
+            }}
+          >
+            <Button
+              kind="secondary"
+              onClick={() => {
+                setShowRedoForm(false);
+                setError("");
+              }}
+              disabled={busyAction !== null}
+            >
+              Cancel
+            </Button>
+            <Button
+              kind="warning"
+              onClick={requestRedo}
+              disabled={busyAction !== null || !redoFeedback.trim()}
+            >
+              <Icon name="edit" />
+              {busyAction === "redo" ? "Requesting…" : "Send redo request"}
+            </Button>
+          </div>
+
+          <div className="t-info">
+            <Icon name="alert" />
+            <p>
+              Requesting a redo keeps any grade already assigned. The leader can
+              resubmit with fixes, and you can grade again.
+            </p>
+          </div>
+        </>
+      )}
+
+      {/* ── History of previous versions ─────────────────────────── */}
+      {Array.isArray(submission.previousVersions) &&
+        submission.previousVersions.length > 0 && (
+          <>
+            <h3 className="t-section-label">
+              Previous versions ({submission.previousVersions.length})
+            </h3>
+            {submission.previousVersions.map((prev, idx) => (
+              <div
+                key={idx}
+                style={{
+                  padding: 10,
+                  border: "1px solid #e0e8f2",
+                  borderRadius: 8,
+                  marginBottom: 6,
+                  background: "#fafbfd",
+                  fontSize: 13,
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    marginBottom: 4,
+                  }}
+                >
+                  <b>{prev.title ?? `Version ${idx + 1}`}</b>
+                  <small style={{ color: "#6d7886" }}>
+                    {formatStamp(prev.submittedAt)}
+                  </small>
+                </div>
+                {prev.marks !== null && prev.marks !== undefined && (
+                  <small style={{ color: "#2c63bf" }}>
+                    Marked {prev.marks}/100 ({prev.grade})
+                  </small>
+                )}
+                {prev.lecturerFeedback && (
+                  <p
+                    style={{
+                      margin: "6px 0 0",
+                      color: "#6d7886",
+                      fontSize: 12,
+                    }}
+                  >
+                    {prev.lecturerFeedback}
+                  </p>
+                )}
+              </div>
+            ))}
+          </>
+        )}
+    </Modal>
+  );
+}
 export function GroupModal({ group, close, save, mainTaskId }) {
   const emptyForm = {
     name: "",
@@ -709,7 +1326,7 @@ export function TaskModal({ task, groupCount, close, save }) {
   );
 }
 
-export default function GroupDetail({ group, close, open, toggleFlag }) {
+export function GroupDetail({ group, close, open, toggleFlag }) {
   const { students } = useUser();
 
   if (!group) return null;

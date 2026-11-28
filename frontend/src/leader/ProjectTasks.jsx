@@ -6,9 +6,7 @@ import {
   LButton,
   LIcon,
   LProgress,
-  LSelect,
   PageTitle,
-  Stat,
 } from "../components/LeaderUI.jsx";
 
 const STATUS_LABELS = {
@@ -46,7 +44,6 @@ const initialsOf = (name) =>
         .toUpperCase()
     : "—";
 
-// Convert a backend task/subtask into the shape this page renders.
 const normalizeTask = (task, members) => {
   const assigneeRef = task.assignee;
   const assigneeId = assigneeRef?._id ?? assigneeRef;
@@ -84,7 +81,17 @@ const normalizeTask = (task, members) => {
     comments: Array.isArray(task.comments)
       ? task.comments.length
       : (task.comments ?? 0),
+    revisionNote: task.revisionNote ?? "",
+    rawStatus,
   };
+};
+
+const statusTone = (status) => {
+  if (status === "Revision") return "rose";
+  if (status === "In review") return "blue";
+  if (status === "Complete") return "green";
+  if (status === "Unassigned") return "slate";
+  return "violet";
 };
 
 export default function TasksPage({
@@ -104,12 +111,25 @@ export default function TasksPage({
   );
   const [filter, setFilter] = useState("All");
   const [view, setView] = useState("List");
+
   const filtered =
     filter === "All" ? tasks : tasks.filter((task) => task.status === filter);
+
+  const counts = useMemo(() => {
+    return {
+      all: tasks.length,
+      unassigned: tasks.filter((t) => t.status === "Unassigned").length,
+      inProgress: tasks.filter((t) => t.status === "In progress").length,
+      inReview: tasks.filter((t) => t.status === "In review").length,
+      revision: tasks.filter((t) => t.status === "Revision").length,
+      complete: tasks.filter((t) => t.status === "Complete").length,
+      todo: tasks.filter((t) => t.status === "To do").length,
+    };
+  }, [tasks]);
+
   const markDone = async (task) => {
     try {
       const id = task._id ?? task.id;
-      // Leaders' tasks are the group's subtasks; /tasks is lecturer-managed.
       const url = groupId
         ? `/groups/${groupId}/subtasks/${id}`
         : `/tasks/${id}`;
@@ -117,10 +137,26 @@ export default function TasksPage({
       await refresh?.();
       notify("Task marked complete");
     } catch (err) {
-      //console.error("Mark complete failed:", err);
       notify("Failed to mark task complete");
     }
   };
+
+  // Request the assignee to redo — used when the leader wants
+  // a revision on a subtask that was already submitted for review.
+  const requestRevision = async (task) => {
+    try {
+      const id = task._id ?? task.id;
+      const url = groupId
+        ? `/groups/${groupId}/subtasks/${id}`
+        : `/tasks/${id}`;
+      await api.put(url, { status: "revision" });
+      await refresh?.();
+      notify("Sent back to assignee for revision");
+    } catch (err) {
+      notify("Failed to request revision");
+    }
+  };
+
   return (
     <>
       <PageTitle
@@ -139,21 +175,14 @@ export default function TasksPage({
           <LIcon name="plus" /> Create task
         </LButton>
       </PageTitle>
+
       <div className="l-task-metrics">
         {[
-          ["All tasks", tasks.length],
-          [
-            "Unassigned",
-            tasks.filter((task) => task.status === "Unassigned").length,
-          ],
-          [
-            "In progress",
-            tasks.filter((task) => task.status === "In progress").length,
-          ],
-          [
-            "In review",
-            tasks.filter((task) => task.status === "In review").length,
-          ],
+          ["All tasks", counts.all],
+          ["Unassigned", counts.unassigned],
+          ["In progress", counts.inProgress],
+          ["In review", counts.inReview],
+          ["Revision", counts.revision],
         ].map(([label, value]) => (
           <button
             key={label}
@@ -167,6 +196,7 @@ export default function TasksPage({
           </button>
         ))}
       </div>
+
       <section className="l-card">
         <div className="l-toolbar">
           <div className="l-filter-tabs">
@@ -191,6 +221,7 @@ export default function TasksPage({
             <LIcon name="filter" size={16} /> More filters
           </button>
         </div>
+
         {view === "List" ? (
           <div className="l-task-table">
             <div className="l-task-table-head">
@@ -201,109 +232,143 @@ export default function TasksPage({
               <span>Status</span>
               <span />
             </div>
-            {filtered.map((task) => (
-              <div className="l-task-table-row" key={task.id}>
-                <span>
-                  <LBadge
-                    tone={
-                      task.priority === "High"
-                        ? "rose"
-                        : task.priority === "Medium"
-                          ? "amber"
-                          : "slate"
-                    }
-                  >
-                    {task.priority}
-                  </LBadge>
-                  <b>{task.title}</b>
-                  <small>
-                    {task.project} · {task.comments} comments
-                  </small>
-                </span>
-                <span className="l-assignee">
-                  <LAvatar initials={task.initials} />
-                  <b>{task.assignee}</b>
-                </span>
-                <span>
-                  <LIcon name="calendar" size={14} />
-                  {task.due}
-                </span>
-                <span>
-                  <LProgress value={task.progress} />
-                  <small>{task.progress}%</small>
-                </span>
-                <span>
-                  <LBadge
-                    tone={
-                      task.status === "Revision"
-                        ? "rose"
-                        : task.status === "In review"
-                          ? "blue"
-                          : task.status === "Complete"
-                            ? "green"
-                            : "violet"
-                    }
-                  >
-                    {task.status}
-                  </LBadge>
-                </span>
-                <span className="l-row-actions">
-                  <button
-                    onClick={() => openModal("task", task)}
-                    title="Edit task"
-                  >
-                    <LIcon name="edit" size={16} />
-                  </button>
-                  <button onClick={() => markDone(task)} title="Mark complete">
-                    <LIcon name="check" size={16} />
-                  </button>
-                </span>
-              </div>
-            ))}
+
+            {filtered.length === 0 && (
+              <p className="l-empty-copy" style={{ padding: 18, margin: 0 }}>
+                {filter === "All"
+                  ? "No tasks yet."
+                  : `No tasks in "${filter}".`}
+              </p>
+            )}
+
+            {filtered.map((task) => {
+              const isRevision = task.status === "Revision";
+              const isInReview = task.status === "In review";
+              const isComplete = task.status === "Complete";
+
+              return (
+                <div className="l-task-table-row" key={task.id}>
+                  <span>
+                    <LBadge
+                      tone={
+                        task.priority === "High"
+                          ? "rose"
+                          : task.priority === "Medium"
+                            ? "amber"
+                            : "slate"
+                      }
+                    >
+                      {task.priority}
+                    </LBadge>
+                    <b>{task.title}</b>
+                    <small>
+                      {task.project} · {task.comments} comments
+                    </small>
+                  </span>
+
+                  <span className="l-assignee">
+                    <LAvatar initials={task.initials} />
+                    <b>{task.assignee}</b>
+                  </span>
+
+                  <span>
+                    <LIcon name="calendar" size={14} />
+                    {task.due}
+                  </span>
+
+                  <span>
+                    <LProgress value={task.progress} />
+                    <small>{task.progress}%</small>
+                  </span>
+
+                  <span>
+                    <LBadge tone={statusTone(task.status)}>
+                      {task.status}
+                    </LBadge>
+                  </span>
+
+                  <span className="l-row-actions">
+                    <button
+                      onClick={() => openModal("task", task)}
+                      title="Edit task"
+                    >
+                      <LIcon name="edit" size={16} />
+                    </button>
+
+                    {isInReview && (
+                      <button
+                        onClick={() => requestRevision(task)}
+                        title="Send back for revision"
+                      >
+                        <LIcon name="edit" size={16} />
+                      </button>
+                    )}
+
+                    {!isComplete && !isRevision && (
+                      <button
+                        onClick={() => markDone(task)}
+                        title="Mark complete"
+                      >
+                        <LIcon name="check" size={16} />
+                      </button>
+                    )}
+                  </span>
+                </div>
+              );
+            })}
           </div>
         ) : (
           <div className="l-board">
-            {["To do", "In progress", "In review", "Complete"].map((column) => (
-              <div key={column}>
-                <header>
-                  <b>{column}</b>
-                  <em>
-                    {
-                      tasks.filter((task) =>
-                        column === "To do"
-                          ? ["To do", "Unassigned"].includes(task.status)
-                          : task.status === column,
-                      ).length
-                    }
-                  </em>
-                </header>
-                {tasks
-                  .filter((task) =>
-                    column === "To do"
-                      ? ["To do", "Unassigned"].includes(task.status)
-                      : task.status === column,
-                  )
-                  .map((task) => (
-                    <button
-                      key={task.id}
-                      onClick={() => openModal("task", task)}
-                    >
-                      <LBadge
-                        tone={task.priority === "High" ? "rose" : "slate"}
+            {["To do", "In progress", "In review", "Revision", "Complete"].map(
+              (column) => {
+                const columnTasks = tasks.filter((task) =>
+                  column === "To do"
+                    ? ["To do", "Unassigned"].includes(task.status)
+                    : task.status === column,
+                );
+                return (
+                  <div key={column}>
+                    <header>
+                      <b>{column}</b>
+                      <em>{columnTasks.length}</em>
+                    </header>
+
+                    {columnTasks.map((task) => (
+                      <button
+                        key={task.id}
+                        onClick={() => openModal("task", task)}
                       >
-                        {task.priority}
-                      </LBadge>
-                      <h3>{task.title}</h3>
-                      <p>
-                        <LAvatar initials={task.initials} /> {task.assignee}
+                        <LBadge
+                          tone={task.priority === "High" ? "rose" : "slate"}
+                        >
+                          {task.priority}
+                        </LBadge>
+                        <h3>{task.title}</h3>
+                        <p>
+                          <LAvatar initials={task.initials} /> {task.assignee}
+                        </p>
+                        <small>
+                          <LIcon name="calendar" size={13} /> {task.due}
+                        </small>
+                      </button>
+                    ))}
+
+                    {columnTasks.length === 0 && (
+                      <p
+                        style={{
+                          fontSize: 12,
+                          color: "#8b9199",
+                          padding: "8px 4px",
+                          textAlign: "center",
+                        }}
+                      >
+                        No tasks
                       </p>
-                      <small>
-                        <LIcon name="calendar" size={13} /> {task.due}
-                      </small>
-                    </button>
-                  ))}
-              </div>
-            ))}
+                    )}
+                  </div>
+                );
+              },
+            )}
           </div>
         )}
       </section>

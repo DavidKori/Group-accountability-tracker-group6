@@ -108,6 +108,12 @@ const paths = {
       <path d="M22 2 11 13" />
     </>
   ),
+  history: (
+    <>
+      <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+      <path d="M3 3v5h5M12 7v5l3 2" />
+    </>
+  ),
   copy: (
     <>
       <rect x="8" y="8" width="12" height="12" rx="2" />
@@ -140,6 +146,7 @@ export function Button({
   onClick,
   disabled,
   type = "button",
+  title,
 }) {
   return (
     <button
@@ -147,6 +154,7 @@ export function Button({
       type={type}
       onClick={onClick}
       disabled={disabled}
+      title={title}
     >
       {children}
     </button>

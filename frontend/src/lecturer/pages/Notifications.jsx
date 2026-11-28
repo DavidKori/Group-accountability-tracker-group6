@@ -337,7 +337,10 @@ export default function NotificationsPage({ notify, open }) {
                   <Icon name="check" /> Mark read
                 </Button>
               )}
-              {selected.link && (
+              <Button kind="danger" onClick={() => setSelected(null)}>
+                <Icon name="close" /> Close
+              </Button>
+              {/* {selected.link && (
                 <Button
                   onClick={() => {
                     setSelected(null);
@@ -347,7 +350,7 @@ export default function NotificationsPage({ notify, open }) {
                 >
                   <Icon name="arrow" /> Open
                 </Button>
-              )}
+              )} */}
             </>
           }
         >
