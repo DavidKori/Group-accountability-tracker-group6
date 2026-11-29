@@ -160,7 +160,10 @@ export function Logo({ light = false }) {
       <span className="logo-mark">
         {/* <Icon name="check" /> */}
         <img
-          src={import.meta.env.BASE_URL + "public/favicon.jpg"}
+          // src={import.meta.env.BASE_URL + "public/favicon.jpg"}
+          src={
+            "https://res.cloudinary.com/dxritu7i3/image/upload/v1795928856/favicon_nhnhw6.jpg"
+          }
           alt="logo"
           width="34"
           height="34"
