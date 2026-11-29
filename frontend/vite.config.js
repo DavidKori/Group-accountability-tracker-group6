@@ -7,5 +7,6 @@ export default defineConfig({
     dedupe: ["react", "react-dom"],
   },
   plugins: [react()],
-  base: "/Group-accountability-tracker-group6/",
+  // base: "/Group-accountability-tracker-group6/",
+  base: "/",
 });
