@@ -142,6 +142,6 @@ export default function App() {
         </Suspense>
       </TwoFactorGate>
     );
-
-  return <Auth mode="login" navigate={navigate} enter={enter} />;
+  return <Landing navigate={navigate} />;
+  //return <Auth mode="login" navigate={navigate} enter={enter} />;
 }
