@@ -43,6 +43,13 @@ app.get("/api/health", (req, res) =>
     time: new Date().toISOString(),
   }),
 );
+app.get("/", (req, res) =>
+  res.json({
+    status: "ok",
+    message: `Group Accountability Tracker Server's Running At: ${process.env.NODE_ENV.toUpperCase()}`,
+    time: new Date().toISOString(),
+  }),
+);
 
 // API routes
 app.use("/api/auth", authRoutes);
