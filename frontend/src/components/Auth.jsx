@@ -137,7 +137,7 @@ export default function Auth({ mode, navigate, enter }) {
           )}
 
           <label className="field-label">Your role</label>
-          <div className="role-picker">
+          {/* <div className="role-picker">
             {["member", "leader", "lecturer"].map((item) => (
               <button
                 type="button"
@@ -148,7 +148,34 @@ export default function Auth({ mode, navigate, enter }) {
                 {item === "leader" ? "Group leader" : item}
               </button>
             ))}
-          </div>
+          </div> */}
+          {mode === "signup" ? (
+            <div className="role-picker">
+              {["member", "lecturer"].map((item) => (
+                <button
+                  type="button"
+                  key={item}
+                  className={role === item ? "selected" : ""}
+                  onClick={() => setRole(item)}
+                >
+                  {item === "leader" ? "Group leader" : item}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="role-picker">
+              {["member", "leader", "lecturer"].map((item) => (
+                <button
+                  type="button"
+                  key={item}
+                  className={role === item ? "selected" : ""}
+                  onClick={() => setRole(item)}
+                >
+                  {item === "leader" ? "Group leader" : item}
+                </button>
+              ))}
+            </div>
+          )}
 
           {mode === "signup" && (
             <>
