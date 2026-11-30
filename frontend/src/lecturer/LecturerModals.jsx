@@ -727,6 +727,7 @@ export function GroupModal({ group, close, save, mainTaskId }) {
     }));
   };
 
+  // ONLY CHANGE #1: leaderSelection: "manual" when picking a leader
   const selectStudent = (student) => {
     setForm((prev) => ({
       ...prev,
@@ -853,6 +854,8 @@ export function GroupModal({ group, close, save, mainTaskId }) {
                   type="button"
                   className="t-clear-search"
                   onClick={() => {
+                    // ONLY CHANGE #2: reset leaderSelection to "random"
+                    // when the leader is cleared
                     setForm((prev) => ({
                       ...prev,
                       leader: "",
