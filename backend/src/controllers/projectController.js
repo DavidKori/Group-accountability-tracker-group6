@@ -31,12 +31,19 @@ export default {
         throw new Error("Task title is required");
       }
 
+      // Coerce safely — the schema declares `numberOfGroups` as String, so
+      // accept a number, a numeric string, or nothing. Never an array.
+      const groupsCount =
+        typeof groups === "number" || typeof groups === "string"
+          ? Number(groups) || 0
+          : 0;
+
       const projectId = generateInviteCode();
 
       const task = await Project.create({
         title,
         description,
-        projectId: undefined, // pre-validate hook generates it
+        projectId: undefined,
         inviteCode: projectId,
         course: course ?? "",
         deadline: deadline ? new Date(deadline) : null,
@@ -44,12 +51,11 @@ export default {
         requireIndividualEvidence,
         assignedTo: assignedTo ?? null,
         lecturer: req.user._id,
-        numberOfGroups: groups ?? "",
+        numberOfGroups: String(groupsCount),
         priority,
         createdBy: req.user._id,
         active: true,
       });
-      //console.log(task);
 
       if (assignedTo) {
         await this._notifyAssignment(assignedTo, task, req.user._id);

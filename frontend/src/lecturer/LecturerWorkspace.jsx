@@ -553,23 +553,7 @@ export default function LecturerWorkspace({ logout }) {
           groupCount={groups?.length || 0}
           close={close}
           save={async (savedTask) => {
-            if (!savedTask || typeof savedTask !== "object") {
-              notify("Invalid task response");
-              return;
-            }
-
-            const record = {
-              ...savedTask,
-              status: savedTask.status || "todo",
-              submitted: savedTask.submitted ?? 0,
-            };
-
             try {
-              if (selected?._id) {
-                await api.put(`projects/${selected._id}`, record);
-              } else {
-                await api.post("projects", record);
-              }
               await getTasks();
               notify(
                 selected
@@ -579,8 +563,8 @@ export default function LecturerWorkspace({ logout }) {
               close();
               if (!selected) open("group");
             } catch (err) {
-              console.error("Task save failed:", err);
-              notify("Failed to save task");
+              console.error("Task post-save refresh failed:", err);
+              notify("Task saved, but the list could not refresh.");
             }
           }}
         />

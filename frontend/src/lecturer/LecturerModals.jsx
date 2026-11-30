@@ -1176,8 +1176,6 @@ export function TaskModal({ task, groupCount, close, save }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
-  // THE FIX: whenever the task prop changes (null -> real task, or a
-  // different task), refill the form.
   useEffect(() => {
     if (task && typeof task === "object") {
       setForm(task);
@@ -1190,66 +1188,44 @@ export function TaskModal({ task, groupCount, close, save }) {
     setForm((prev) => ({ ...prev, [key]: value }));
   };
 
-  const createTask = async (taskData) => {
-    try {
-      setSaving(true);
-      setError("");
-      const response = await api.post("projects", taskData);
-      //console.log("response:", response);
-      const savedTask =
-        response?.data?.task ??
-        response?.data?.data ??
-        response?.data ??
-        response;
-      if (!savedTask?._id) {
-        throw new Error("The backend did not return a valid task ID.");
-      }
-      return savedTask;
-    } catch (err) {
-      setError(
-        err.response?.data?.message || err.message || "Failed to create task.",
-      );
-      return null;
-    } finally {
-      setSaving(false);
-    }
-  };
-  const updateTask = async (taskData) => {
-    try {
-      setSaving(true);
-      setError("");
-      const response = await api.put(`/projects/${task._id}`, taskData);
-      //console.log("response:", response);
-      const savedTask =
-        response?.data?.task ??
-        response?.data?.data ??
-        response?.data ??
-        response;
-      if (!savedTask?._id) {
-        throw new Error("The backend did not return a valid task ID.");
-      }
-      return savedTask;
-    } catch (err) {
-      setError(
-        err.response?.data?.message || err.message || "Failed to create task.",
-      );
-      return null;
-    } finally {
-      setSaving(false);
-    }
-  };
+  const submit = async () => {
+    setSaving(true);
+    setError("");
 
-  const handleSubmit = async () => {
-    const taskData = { ...form, groups: Number(form.groups) };
-    const savedTask = await createTask(taskData);
-    if (!savedTask) return;
-    await save(savedTask);
-  };
-  const handleUpdate = async () => {
-    const taskData = { ...form, groups: Number(form.groups) };
-    const savedTask = await updateTask(taskData);
-    if (!savedTask) return;
-    await save(savedTask);
+    // Send only the fields the backend accepts. Never echo back _id,
+    // createdAt, inviteCode, taskId, groups-as-array, etc.
+    const payload = {
+      title: form.title,
+      course: form.course,
+      groups: Number(form.groups),
+      deadline: form.deadline,
+      rubric: form.rubric ?? "",
+      description: form.description ?? "",
+      requireIndividualEvidence: !!form.requireIndividualEvidence,
+    };
+
+    try {
+      const response = task?._id
+        ? await api.put(`/projects/${task._id}`, payload)
+        : await api.post("/projects", payload);
+
+      const savedTask =
+        response?.data?.task ?? response?.data?.data ?? response?.data ?? null;
+
+      if (!savedTask?._id) {
+        throw new Error("The backend did not return a valid project ID.");
+      }
+
+      // Hand the created/updated project back to the workspace so it can
+      // refresh its list — but do NOT re-POST there.
+      await save?.(savedTask);
+    } catch (err) {
+      setError(
+        err.response?.data?.message || err.message || "Failed to save project.",
+      );
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -1265,7 +1241,7 @@ export function TaskModal({ task, groupCount, close, save }) {
           </Button>
           <Button
             disabled={saving || !form.title || !form.course || !form.deadline}
-            onClick={task?._id ? handleUpdate : handleSubmit}
+            onClick={submit}
           >
             {saving
               ? "Saving..."
