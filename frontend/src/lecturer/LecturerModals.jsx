@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState, useEffect } from "react";
 import {
   Avatar,
   Badge,
@@ -9,10 +9,12 @@ import {
   Progress,
   Toggle,
 } from "../components/LecturerUI.jsx";
+import "../styles/lecturer.css";
+//import { students } from "./data.js";
 import api from "../api/axios.js";
 import { useTask } from "../context/taskContext.jsx";
 import { useUser } from "../context/userContext.jsx";
-
+import { getAvailableMembers } from "./data.js";
 const gradeFromMark = (mark) => {
   const m = Number(mark);
   if (Number.isNaN(m)) return "";
@@ -264,6 +266,7 @@ export function FinalSubmissionModal({ submission, close, onRefresh, notify }) {
     >
       {error && <p className="t-error">{error}</p>}
 
+      {/* ── Status strip ─────────────────────────────────────────── */}
       <div
         style={{
           display: "flex",
@@ -323,6 +326,7 @@ export function FinalSubmissionModal({ submission, close, onRefresh, notify }) {
         </div>
       </div>
 
+      {/* ── Leader intro ─────────────────────────────────────────── */}
       {submission.description && (
         <>
           <h3 className="t-section-label">Leader's introduction</h3>
@@ -341,6 +345,7 @@ export function FinalSubmissionModal({ submission, close, onRefresh, notify }) {
         </>
       )}
 
+      {/* ── Redo feedback (if active) ─────────────────────────────── */}
       {isRedo && submission.redoFeedback && (
         <>
           <h3 className="t-section-label">Current redo feedback</h3>
@@ -361,6 +366,7 @@ export function FinalSubmissionModal({ submission, close, onRefresh, notify }) {
         </>
       )}
 
+      {/* ── Compiled items ───────────────────────────────────────── */}
       <h3 className="t-section-label">
         Compiled work ({sortedItems.length} item
         {sortedItems.length === 1 ? "" : "s"})
@@ -442,6 +448,7 @@ export function FinalSubmissionModal({ submission, close, onRefresh, notify }) {
         );
       })}
 
+      {/* ── Grading form ─────────────────────────────────────────── */}
       {!showRedoForm && (
         <>
           <h3 className="t-section-label">Assessment</h3>
@@ -518,6 +525,7 @@ export function FinalSubmissionModal({ submission, close, onRefresh, notify }) {
         </>
       )}
 
+      {/* ── Redo form ─────────────────────────────────────────────── */}
       {showRedoForm && (
         <>
           <h3 className="t-section-label">Request a redo</h3>
@@ -570,6 +578,7 @@ export function FinalSubmissionModal({ submission, close, onRefresh, notify }) {
         </>
       )}
 
+      {/* ── History of previous versions ─────────────────────────── */}
       {Array.isArray(submission.previousVersions) &&
         submission.previousVersions.length > 0 && (
           <>
@@ -624,7 +633,6 @@ export function FinalSubmissionModal({ submission, close, onRefresh, notify }) {
     </Modal>
   );
 }
-
 export function GroupModal({ group, close, save, mainTaskId }) {
   const emptyForm = {
     name: "",
@@ -647,6 +655,9 @@ export function GroupModal({ group, close, save, mainTaskId }) {
   const [form, setForm] = useState(group ?? emptyForm);
   const [searchResults, setSearchResults] = useState([]);
   const [showResults, setShowResults] = useState(false);
+  // const [selectedMembers, setSelectedMembers] = useState(
+  //   group?.groupMembers ?? group?.memberIds ?? [],
+  // );
   const [selectedMembers, setSelectedMembers] = useState(
     (group?.groupMembers ?? group?.memberIds ?? []).map((member) =>
       typeof member === "object" ? member._id : member,
@@ -654,10 +665,12 @@ export function GroupModal({ group, close, save, mainTaskId }) {
   );
   const [memberSearch, setMemberSearch] = useState("");
   const [loadingMembers, setLoadingMembers] = useState(false);
-
+  // console.log(tasks);
+  // If the group prop arrives after mount (refresh case), refill the form.
   useEffect(() => {
     if (group?._id) {
       setForm(group);
+
       setSelectedMembers(
         (group.groupMembers ?? group.memberIds ?? []).map((member) =>
           typeof member === "object" ? member._id : member,
@@ -665,9 +678,17 @@ export function GroupModal({ group, close, save, mainTaskId }) {
       );
     }
   }, [group?._id]);
+  // useEffect(() => {
+  //   if (group?._id) {
+  //     setForm(group);
+  //     setSelectedMembers(group.groupMembers ?? group.memberIds ?? []);
+  //   }
+  // }, [group?._id]);
 
+  // Single source of truth for the active project.
   const activeProject = selectedTask?._id ?? form.project;
 
+  // Students who aren't already in this project.
   const availableMembers = (students || []).filter((student) => {
     const projects = student.project ?? student.projects ?? [];
     return !projects.includes(activeProject);
@@ -726,8 +747,7 @@ export function GroupModal({ group, close, save, mainTaskId }) {
         : [],
     }));
   };
-
-  // ONLY CHANGE #1: leaderSelection: "manual" when picking a leader
+  // CHANGE #1 — added leaderSelection: "manual"
   const selectStudent = (student) => {
     setForm((prev) => ({
       ...prev,
@@ -739,6 +759,15 @@ export function GroupModal({ group, close, save, mainTaskId }) {
     setSearchResults([]);
     setShowResults(false);
   };
+  // const selectStudent = (student) => {
+  //   setForm((prev) => ({
+  //     ...prev,
+  //     leader: student.studentId ?? student._id,
+  //     initials: student.name ? student.name.charAt(0) : "",
+  //   }));
+  //   setSearchResults([]);
+  //   setShowResults(false);
+  // };
 
   const change = (key) => (event) => {
     const value = event.target.value;
@@ -770,6 +799,14 @@ export function GroupModal({ group, close, save, mainTaskId }) {
                   !form.project
             }
             onClick={() => {
+              // console.log(
+              //   "project",
+              //   form.project.length,
+              //   "leader",
+              //   form.leader,
+              //   "selection",
+              //   form.leaderSelection,
+              // );
               save({
                 ...form,
                 initials: form.singleGroup
@@ -838,6 +875,12 @@ export function GroupModal({ group, close, save, mainTaskId }) {
             />
 
             <div className="t-search-container">
+              {/* <Field
+                label="Group leader"
+                value={form.leader.name}
+                onChange={change("leader")}
+                placeholder="Search student name"
+              /> */}
               <Field
                 label="Group leader"
                 value={
@@ -854,8 +897,7 @@ export function GroupModal({ group, close, save, mainTaskId }) {
                   type="button"
                   className="t-clear-search"
                   onClick={() => {
-                    // ONLY CHANGE #2: reset leaderSelection to "random"
-                    // when the leader is cleared
+                    // CHANGE #2 — added leaderSelection: "random"
                     setForm((prev) => ({
                       ...prev,
                       leader: "",
@@ -1158,6 +1200,8 @@ export function TaskModal({ task, groupCount, close, save }) {
     setSaving(true);
     setError("");
 
+    // Send only the fields the backend accepts. Never echo back _id,
+    // createdAt, inviteCode, taskId, groups-as-array, etc.
     const payload = {
       title: form.title,
       course: form.course,
@@ -1180,6 +1224,8 @@ export function TaskModal({ task, groupCount, close, save }) {
         throw new Error("The backend did not return a valid project ID.");
       }
 
+      // Hand the created/updated project back to the workspace so it can
+      // refresh its list — but do NOT re-POST there.
       await save?.(savedTask);
     } catch (err) {
       setError(
