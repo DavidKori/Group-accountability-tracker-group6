@@ -124,86 +124,76 @@ export default {
         due,
       } = req.body;
 
+      // ── Resolve the project ──────────────────────────────────────
       let projDoc = null;
-
       if (project) {
         projDoc =
           (await Project.findById(project).catch(() => null)) ??
           (await Project.findOne({ title: project }));
       }
-
       if (!projDoc) {
         res.status(404);
         throw new Error("Project not found");
       }
 
       const actorId = req.user._id;
+      const actorIsLecturer = req.user.role === "lecturer";
       const actorDoc = await User.findById(actorId).select("name");
       const actorName = actorDoc?.name ?? "A lecturer";
-
-      const eligibleStudents = await User.find({
-        role: { $in: ["member", "leader"] },
-        isActive: true,
-        _id: { $ne: actorId },
-        project: { $ne: projDoc._id },
-      }).select("name studentId");
-
-      const assignedAcrossGroups = new Set();
-      const createdGroups = [];
-
-      const groupCount = singleGroup ? 1 : Math.max(1, Number(numberOfGroups));
 
       const labelFor = (i) =>
         groupLabelType === "alpha"
           ? String.fromCharCode(65 + i)
           : String(i + 1);
 
-      for (let g = 0; g < groupCount; g++) {
-        const suffix = groupCount > 1 ? ` ${labelFor(g)}` : "";
-        const groupName = `${name}${suffix}`;
+      const createdGroups = [];
 
+      // ═══════════════════════════════════════════════════════════════
+      // MODE 1 — Single group
+      // ═══════════════════════════════════════════════════════════════
+      if (singleGroup) {
+        const groupName = name;
+
+        // ── Resolve the leader ──────────────────────────────────
+        // Try to resolve a concrete leader id regardless of the mode
+        // flag — the frontend sends leaderSelection: "manual" when a
+        // leader is picked from the search box, but a concrete id in
+        // `leader` is the stronger signal.
         let leaderDoc = null;
-
-        if (leaderSelection === "manual" && Array.isArray(leader)) {
-          const selectedLeader = leader[g];
-
-          if (selectedLeader) {
-            leaderDoc = await User.findById(toUserId(selectedLeader));
-          }
-        } else if (leaderSelection === "manual" && leader) {
-          leaderDoc = await User.findById(toUserId(leader));
-        } else {
-          const pool = eligibleStudents.filter(
-            (s) => !assignedAcrossGroups.has(String(s._id)),
+        const leaderRef = Array.isArray(leader) ? leader[0] : leader;
+        if (leaderRef) {
+          leaderDoc = await User.findById(toUserId(leaderRef)).catch(
+            () => null,
           );
-
-          if (pool.length > 0) {
-            leaderDoc = pool[Math.floor(Math.random() * pool.length)];
-          }
         }
 
-        const leaderId = leaderDoc?._id ?? actorId;
-
-        let chosenMemberIds = [];
-
-        if (memberSelection === "manual" && groupCount === 1) {
-          chosenMemberIds = uniqueIds(groupMembers);
-        } else if (memberSelection === "random") {
-          const pool = eligibleStudents.filter(
-            (s) =>
-              !assignedAcrossGroups.has(String(s._id)) &&
-              String(s._id) !== String(leaderId),
-          );
-
-          const count = Math.max(0, Number(members));
-
-          chosenMemberIds = shuffle(pool)
-            .slice(0, count)
-            .map((s) => s._id);
+        // Don't let the acting lecturer lead their own group
+        if (
+          leaderDoc &&
+          leaderDoc.role === "lecturer" &&
+          String(leaderDoc._id) === String(actorId)
+        ) {
+          leaderDoc = null;
         }
 
-        const allMemberIds = uniqueIds([...chosenMemberIds, leaderId]);
+        const leaderId = leaderDoc?._id ?? null;
 
+        // ── Resolve members ──────────────────────────────────────
+        // Exclude the actor if they're a lecturer
+        const chosenMemberIds = Array.isArray(groupMembers)
+          ? groupMembers
+              .filter(Boolean)
+              .map((id) => toUserId(id))
+              .filter(
+                (id) => !(actorIsLecturer && String(id) === String(actorId)),
+              )
+          : [];
+
+        const allMemberIds = uniqueIds(
+          [...chosenMemberIds, leaderId].filter(Boolean),
+        );
+
+        // ── Create the group ─────────────────────────────────────
         const group = await Group.create({
           name: groupName,
           project: projDoc._id,
@@ -211,10 +201,10 @@ export default {
           groupMembers: allMemberIds,
           code,
           initials,
-          numberOfGroups: groupCount,
+          numberOfGroups: 1,
           members: Number(members),
           groupLabelType,
-          singleGroup,
+          singleGroup: true,
           leaderSelection,
           memberSelection,
           task,
@@ -224,30 +214,42 @@ export default {
 
         createdGroups.push(group);
 
-        allMemberIds.forEach((id) => assignedAcrossGroups.add(String(id)));
-
+        // ── Sync GroupMember docs and User.groups ────────────────
         await syncGroupMembers(group._id, chosenMemberIds, leaderId);
 
-        await User.updateMany(
-          { _id: { $in: allMemberIds } },
-          {
-            $addToSet: {
-              project: projDoc._id,
-              groups: group._id,
-            },
-          },
-        );
-
-        if (leaderDoc && String(leaderId) !== String(actorId)) {
-          await User.updateOne({ _id: leaderId }, { $set: { role: "leader" } });
+        // ── Add project + group to every member ──────────────────
+        if (allMemberIds.length > 0) {
+          await User.updateMany(
+            { _id: { $in: allMemberIds } },
+            { $addToSet: { project: projDoc._id, groups: group._id } },
+          );
         }
 
+        // ── PROMOTE THE LEADER'S ROLE ────────────────────────────
+        // If the selected leader's User.role is "member", set it to
+        // "leader". Also ensure their GroupMember doc says "leader".
+        // Never demote a lecturer.
+        if (leaderDoc && String(leaderId) !== String(actorId)) {
+          if (leaderDoc.role === "member") {
+            await User.updateOne(
+              { _id: leaderId, role: "member" },
+              { $set: { role: "leader" } },
+            );
+            leaderDoc.role = "leader";
+          }
+
+          await GroupMember.updateOne(
+            { group: group._id, user: leaderId },
+            { $set: { role: "leader", joinedAt: new Date() } },
+            { upsert: true },
+          );
+        }
+
+        // ── Notifications ────────────────────────────────────────
         const memberDocs = await User.find({
           _id: { $in: allMemberIds },
         }).select("name");
-
-        const leaderName = leaderDoc?.name ?? "the appointed leader";
-
+        const leaderName = leaderDoc?.name ?? "no leader yet";
         const memberNames = memberDocs
           .filter((m) => String(m._id) !== String(leaderId))
           .map((m) => m.name)
@@ -277,27 +279,182 @@ export default {
               },
             })),
           );
-        } else {
-          await Notification.create({
-            user: actorId,
-            type: "group",
-            title: `Group ${groupName} created`,
-            message: `You created group "${groupName}" with no additional members.`,
-            link: `/groups/${group._id}`,
-            meta: {
-              actor: actorId,
-              group: group._id,
-              project: projDoc._id,
-              leader: leaderId,
-              members: [],
-            },
-          });
+        }
+
+        await Notification.create({
+          user: actorId,
+          type: "group",
+          title: `Group ${groupName} created`,
+          message: `You created group "${groupName}" with ${
+            allMemberIds.length
+          } member${allMemberIds.length === 1 ? "" : "s"}${
+            leaderId ? "" : " (no leader assigned yet)"
+          }.`,
+          link: `/groups/${group._id}`,
+          meta: {
+            actor: actorId,
+            group: group._id,
+            project: projDoc._id,
+            leader: leaderId,
+            members: allMemberIds,
+          },
+        });
+
+        return res.status(201).json(group);
+      }
+
+      // ═══════════════════════════════════════════════════════════════
+      // MODE 2 — Multiple groups
+      // ═══════════════════════════════════════════════════════════════
+      const eligibleStudents = await User.find({
+        role: { $in: ["member", "leader"] },
+        isActive: true,
+        _id: { $ne: actorId },
+        project: { $ne: projDoc._id },
+      }).select("name studentId role");
+
+      const assignedAcrossGroups = new Set();
+      const groupCount = Math.max(1, Number(numberOfGroups));
+
+      for (let g = 0; g < groupCount; g++) {
+        const suffix = ` ${labelFor(g)}`;
+        const groupName = `${name}${suffix}`;
+
+        // ── Leader (manual index or random) ──────────────────────
+        let leaderDoc = null;
+        if (
+          leaderSelection === "manual" &&
+          Array.isArray(leader) &&
+          leader[g]
+        ) {
+          leaderDoc = await User.findById(toUserId(leader[g]));
+        }
+        if (!leaderDoc) {
+          const pool = eligibleStudents.filter(
+            (s) => !assignedAcrossGroups.has(String(s._id)),
+          );
+          if (pool.length > 0) {
+            leaderDoc = pool[Math.floor(Math.random() * pool.length)];
+          }
+        }
+
+        const leaderId = leaderDoc?._id ?? null;
+
+        // ── Members (random from remaining pool) ─────────────────
+        const pool = eligibleStudents.filter(
+          (s) =>
+            !assignedAcrossGroups.has(String(s._id)) &&
+            String(s._id) !== String(leaderId),
+        );
+        const count = Math.max(0, Number(members));
+        const picked = shuffle(pool).slice(0, count);
+        const chosenMemberIds = picked.map((s) => s._id);
+
+        const allMemberIds = uniqueIds(
+          [...chosenMemberIds, leaderId].filter(Boolean),
+        );
+
+        const group = await Group.create({
+          name: groupName,
+          project: projDoc._id,
+          leader: leaderId,
+          groupMembers: allMemberIds,
+          code,
+          initials,
+          numberOfGroups: groupCount,
+          members: Number(members),
+          groupLabelType,
+          singleGroup: false,
+          leaderSelection,
+          memberSelection,
+          task,
+          due,
+          active: true,
+        });
+
+        createdGroups.push(group);
+
+        allMemberIds.forEach((id) => assignedAcrossGroups.add(String(id)));
+
+        await syncGroupMembers(group._id, chosenMemberIds, leaderId);
+
+        if (allMemberIds.length > 0) {
+          await User.updateMany(
+            { _id: { $in: allMemberIds } },
+            { $addToSet: { project: projDoc._id, groups: group._id } },
+          );
+        }
+
+        // ── PROMOTE THE LEADER'S ROLE ────────────────────────────
+        if (leaderDoc && String(leaderId) !== String(actorId)) {
+          if (leaderDoc.role === "member") {
+            await User.updateOne(
+              { _id: leaderId, role: "member" },
+              { $set: { role: "leader" } },
+            );
+            leaderDoc.role = "leader";
+          }
+
+          await GroupMember.updateOne(
+            { group: group._id, user: leaderId },
+            { $set: { role: "leader", joinedAt: new Date() } },
+            { upsert: true },
+          );
+        }
+
+        // ── Notifications ────────────────────────────────────────
+        const memberDocs = await User.find({
+          _id: { $in: allMemberIds },
+        }).select("name");
+        const leaderName = leaderDoc?.name ?? "no leader yet";
+        const memberNames = memberDocs
+          .filter((m) => String(m._id) !== String(leaderId))
+          .map((m) => m.name)
+          .filter(Boolean);
+
+        const message =
+          `You were added to group "${groupName}"` +
+          (projDoc.title ? ` for project "${projDoc.title}"` : "") +
+          ` by ${actorName}. Leader: ${leaderName}. Members: ${
+            memberNames.join(", ") || "none"
+          }.`;
+
+        if (allMemberIds.length > 0) {
+          await Notification.insertMany(
+            allMemberIds.map((userId) => ({
+              user: userId,
+              type: "group",
+              title: `Added to group ${groupName}`,
+              message,
+              link: `/groups/${group._id}`,
+              meta: {
+                actor: actorId,
+                group: group._id,
+                project: projDoc._id,
+                leader: leaderId,
+                members: allMemberIds,
+              },
+            })),
+          );
         }
       }
 
-      return res
-        .status(201)
-        .json(createdGroups.length === 1 ? createdGroups[0] : createdGroups);
+      await Notification.create({
+        user: actorId,
+        type: "group",
+        title: `${createdGroups.length} group${
+          createdGroups.length === 1 ? "" : "s"
+        } created`,
+        message: `You created ${createdGroups.length} groups for project "${projDoc.title}".`,
+        link: `/groups`,
+        meta: {
+          actor: actorId,
+          project: projDoc._id,
+          members: [],
+        },
+      });
+
+      return res.status(201).json(createdGroups);
     } catch (err) {
       next(err);
     }
