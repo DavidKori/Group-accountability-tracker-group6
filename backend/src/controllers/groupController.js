@@ -15,7 +15,6 @@ const shuffle = (arr) => {
   return a;
 };
 
-//const uniqueIds = (ids) => [...new Set(ids.filter(Boolean).map(String))];
 const toUserId = (value) => {
   if (!value) return null;
 
@@ -40,7 +39,7 @@ const uniqueIds = (ids) => [
       .map((id) => [String(id), id]),
   ).values(),
 ];
-// Keep User.groups in step with membership: add the group id to each user…
+
 const addGroupToUsers = async (groupId, userIds) => {
   const ids = uniqueIds(userIds);
   if (!ids.length) return;
@@ -50,18 +49,15 @@ const addGroupToUsers = async (groupId, userIds) => {
   );
 };
 
-// …and take it away again when they leave the group.
 const removeGroupFromUsers = async (groupId, userIds) => {
   const ids = uniqueIds(userIds);
   if (!ids.length) return;
   await User.updateMany({ _id: { $in: ids } }, { $pull: { groups: groupId } });
 };
 
-// Keep Group.leader / Group.groupMembers, GroupMember docs and User.groups in sync.
 const syncGroupMembers = async (groupId, memberIds, leaderId) => {
   const keep = uniqueIds([...memberIds, leaderId]);
 
-  // Remove stale memberships (and the group id from those users)
   const stale = await GroupMember.find({
     group: groupId,
     user: { $nin: keep },
@@ -75,7 +71,6 @@ const syncGroupMembers = async (groupId, memberIds, leaderId) => {
     stale.map((s) => s.user),
   );
 
-  // Upsert leader
   if (leaderId) {
     await GroupMember.updateOne(
       { group: groupId, user: leaderId },
@@ -84,7 +79,6 @@ const syncGroupMembers = async (groupId, memberIds, leaderId) => {
     );
   }
 
-  // Upsert plain members (skip leader — role already set)
   const plainMembers = keep.filter((id) => String(id) !== String(leaderId));
   if (plainMembers.length) {
     const ops = plainMembers.map((userId) => ({
@@ -97,7 +91,6 @@ const syncGroupMembers = async (groupId, memberIds, leaderId) => {
     await GroupMember.bulkWrite(ops);
   }
 
-  // Demote anyone who used to be a leader but isn't now
   await GroupMember.updateMany(
     {
       group: groupId,
@@ -107,13 +100,11 @@ const syncGroupMembers = async (groupId, memberIds, leaderId) => {
     { $set: { role: "member" } },
   );
 
-  // Every current member (leader included) carries this group id
   await addGroupToUsers(groupId, keep);
 };
 
 export default {
   // ── Create one or many groups ─────────────────────────────────────
-
   createGroup: async (req, res, next) => {
     try {
       const {
@@ -133,7 +124,6 @@ export default {
         due,
       } = req.body;
 
-      // `project` may arrive as ObjectId or as a Task.taskId
       let projDoc = null;
 
       if (project) {
@@ -172,7 +162,6 @@ export default {
         const suffix = groupCount > 1 ? ` ${labelFor(g)}` : "";
         const groupName = `${name}${suffix}`;
 
-        // ── Leader ─────────────────────────────────────────
         let leaderDoc = null;
 
         if (leaderSelection === "manual" && Array.isArray(leader)) {
@@ -195,7 +184,6 @@ export default {
 
         const leaderId = leaderDoc?._id ?? actorId;
 
-        // ── Members ────────────────────────────────────────
         let chosenMemberIds = [];
 
         if (memberSelection === "manual" && groupCount === 1) {
@@ -216,7 +204,6 @@ export default {
 
         const allMemberIds = uniqueIds([...chosenMemberIds, leaderId]);
 
-        // ── Create group ───────────────────────────────────
         const group = await Group.create({
           name: groupName,
           project: projDoc._id,
@@ -239,10 +226,8 @@ export default {
 
         allMemberIds.forEach((id) => assignedAcrossGroups.add(String(id)));
 
-        // ── Sync GroupMember docs (+ User.groups) ──────────
         await syncGroupMembers(group._id, chosenMemberIds, leaderId);
 
-        // ── Add project + group to members, promote leader ─
         await User.updateMany(
           { _id: { $in: allMemberIds } },
           {
@@ -257,7 +242,6 @@ export default {
           await User.updateOne({ _id: leaderId }, { $set: { role: "leader" } });
         }
 
-        // ── Notifications ──────────────────────────────────
         const memberDocs = await User.find({
           _id: { $in: allMemberIds },
         }).select("name");
@@ -329,18 +313,16 @@ export default {
         filter.project = req.query.project;
       }
 
-      // Non-lecturers can only see groups listed in their groups field
       if (req.user.role !== "lecturer") {
         filter._id = { $in: req.user.groups || [] };
       }
-      //console.log(filter);
+
       const groups = await Group.find(filter)
         .populate("leader", "name email studentId")
         .populate("groupMembers", "name email studentId role")
         .populate("project", "title course deadline description")
         .sort("-createdAt");
-      // console.log("Groups:", groups);
-      // Annotate each group with the requesting user's role
+
       const groupIds = groups.map((g) => g._id);
 
       const myMemberships = await GroupMember.find({
@@ -362,6 +344,7 @@ export default {
       next(err);
     }
   },
+
   getGroup: async (req, res, next) => {
     try {
       const group = await Group.findById(req.params.id)
@@ -401,6 +384,7 @@ export default {
       ).length;
       const inReview = subtasks.filter((s) => s.status === "in-review").length;
       const todo = subtasks.filter((s) => s.status === "todo").length;
+      const revision = subtasks.filter((s) => s.status === "revision").length;
 
       res.json({
         ...group.toObject(),
@@ -411,6 +395,7 @@ export default {
           inProgress,
           inReview,
           todo,
+          revision,
           progress: total ? Math.round((done / total) * 100) : 0,
         },
       });
@@ -462,10 +447,8 @@ export default {
         }
       }
 
-      // Normalize the new leader to a MongoDB ObjectId.
       const leaderId = updates.leader ? toUserId(updates.leader) : null;
 
-      // Ensure the new leader is a valid existing user.
       if (leaderId) {
         const newLeader = await User.findById(leaderId);
 
@@ -492,7 +475,6 @@ export default {
         .populate("leader", "name email studentId")
         .populate("groupMembers", "name email studentId role");
 
-      // Synchronize membership only when the leader changes.
       if (leaderId && String(leaderId) !== String(group.leader)) {
         const memberIds = updated.groupMembers.map((m) => m._id);
 
@@ -568,7 +550,6 @@ export default {
         { upsert: true },
       );
 
-      // Project + group id both go onto the user's own record
       await User.updateOne(
         { _id: userId },
         { $addToSet: { project: group.project, groups: group._id } },
@@ -614,7 +595,6 @@ export default {
       group.groupMembers = group.groupMembers.filter(
         (m) => String(m) !== String(userId),
       );
-      // Clear leader if the removed user was the leader
       if (String(group.leader) === String(userId)) {
         group.leader = group.groupMembers[0] ?? null;
       }
@@ -630,8 +610,6 @@ export default {
         );
       }
 
-      // Remove the group id from the user; drop the project only if they are
-      // in no other active group of that project.
       const stillInProject = await Group.exists({
         project: group.project,
         _id: { $ne: group._id },
@@ -658,7 +636,6 @@ export default {
   },
 
   // ── Subtask CRUD ────────────────────────────────────────────────────
-
   listSubtasks: async (req, res, next) => {
     try {
       const group = await Group.findById(req.params.id)
@@ -763,8 +740,6 @@ export default {
       const isAssignee = String(subtask.assignee) === String(req.user._id);
       const isLecturer = req.user.role === "lecturer";
 
-      // Assignee can update their own work (content, status up to in-review)
-      // Leader/lecturer can update anything including assignee and done.
       if (!isLeader && !isAssignee && !isLecturer) {
         res.status(403);
         throw new Error("Not authorized to update this subtask");
@@ -792,20 +767,18 @@ export default {
         if (req.body[k] !== undefined) updates[k] = req.body[k];
       }
 
-      // Assignees cannot self-mark as done — that's a leader decision
       if (isAssignee && !isLeader && !isLecturer && updates.status === "done") {
         res.status(403);
         throw new Error("Only the group leader can mark a subtask as done");
       }
 
-      // Apply updates
       for (const [key, value] of Object.entries(updates)) {
         subtask[key] = value;
       }
 
-      // Status side effects
       if (updates.status === "done" && !subtask.completedAt) {
         subtask.completedAt = new Date();
+        subtask.revisionNote = "";
       }
       if (updates.status && updates.status !== "done") {
         subtask.completedAt = null;
@@ -813,7 +786,6 @@ export default {
 
       await group.save();
 
-      // Notify the leader when the member submits for review
       if (
         updates.status === "in-review" &&
         isAssignee &&
@@ -871,9 +843,9 @@ export default {
       next(err);
     }
   },
-  // ── Top-level subtask routes (no group id needed from the client) ──
+
+  // ── Top-level subtask routes ─────────────────────────────────────
   findSubtaskContext: async (groupIdOrSubtaskId) => {
-    // Try as a group id first, then as a subtask id
     let group = await Group.findOne({
       "subtasks._id": groupIdOrSubtaskId,
     });
@@ -943,6 +915,7 @@ export default {
         "assignee",
         "priority",
         "dueDate",
+        "comment",
       ];
       const workerFields = ["content", "status"];
 
@@ -967,6 +940,7 @@ export default {
 
       if (updates.status === "done" && !subtask.completedAt) {
         subtask.completedAt = new Date();
+        subtask.revisionNote = "";
       }
       if (updates.status && updates.status !== "done") {
         subtask.completedAt = null;
