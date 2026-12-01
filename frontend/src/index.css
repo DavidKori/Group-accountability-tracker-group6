@@ -2627,7 +2627,7 @@ input[type="checkbox"] {
   }
   .modal {
     width: 100%;
-    max-height: 95vh;
+    max-height: 90vh;
     border-radius: 20px 20px 0 0;
   }
   .modal-body {
