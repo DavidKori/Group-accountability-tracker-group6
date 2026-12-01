@@ -6,4 +6,9 @@
     bottom: 0px;
     width: 100%;
   }
+  .modal-body,
+  .l-modal-body,
+  .t-modal-body {
+    margin-bottom: 50px;
+  }
 }
