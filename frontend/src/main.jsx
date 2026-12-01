@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import App from "./App.jsx";
 import "./index.css";
+import "./index1.css";
 import { TaskProvider } from "./context/taskContext.jsx";
 import { UserProvider } from "./context/userContext.jsx";
 import { GroupProvider } from "./context/groupContext.jsx";

@@ -6222,7 +6222,9 @@ input[type="checkbox"] {
   gap: 15px;
   padding: 18px 20px;
   border-bottom: 1px solid var(--t-line);
+  border-radius: 20px;
 }
+
 .t-modal > header h2 {
   margin: 0 0 4px;
   font-size: 20px;
