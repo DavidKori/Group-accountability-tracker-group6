@@ -1425,7 +1425,7 @@ svg {
 }
 .modal-body {
   overflow-y: auto;
-  max-height: calc(92vh - 77px);
+  max-height: calc(85vh - 77px);
   padding: 22px 24px;
 }
 .modal-footer {
@@ -4298,7 +4298,7 @@ input[type="checkbox"] {
 }
 .l-modal-body {
   overflow-y: auto;
-  max-height: calc(94vh - 132px);
+  max-height: calc(85vh - 132px);
   padding: 18px;
 }
 .l-modal > footer {
@@ -6238,7 +6238,7 @@ input[type="checkbox"] {
 }
 .t-modal-body {
   overflow-y: auto;
-  max-height: calc(92vh - 130px);
+  max-height: calc(85vh - 130px);
   padding: 19px 20px;
 }
 .t-modal > footer {
